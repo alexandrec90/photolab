@@ -4,11 +4,19 @@ from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
+import pytest
 from PIL import Image, ImageCms
 from PIL.ExifTags import IFD
 from PIL.TiffImagePlugin import IFDRational
 
 from photolab import imaging
+from tests.conftest import (
+    jpeg_header_markers,
+    png_chunk,
+    png_chunk_kinds,
+    stamped_jpeg,
+    stamped_png,
+)
 
 
 def save_jpeg(path: Path, image: Image.Image, **options: object) -> Path:
@@ -137,3 +145,111 @@ def test_parse_taken_at():
     assert imaging.parse_taken_at("2024:07:01 18:30:00") == datetime(2024, 7, 1, 18, 30, tzinfo=UTC)
     assert imaging.parse_taken_at("0000:00:00 00:00:00") is None
     assert imaging.parse_taken_at(None) is None
+
+
+def pixels_of(data: bytes) -> np.ndarray:
+    with Image.open(io.BytesIO(data)) as image:
+        return np.asarray(image.convert("RGB"))
+
+
+def test_strip_metadata_leaves_a_png_only_its_pixels():
+    stamped = stamped_png()
+    assert {b"tEXt", b"zTXt", b"iTXt", b"eXIf", b"caBX", b"tIME"} <= set(
+        png_chunk_kinds(stamped)
+    )
+
+    clean = imaging.strip_metadata(stamped)
+
+    assert set(png_chunk_kinds(clean)) == {b"IHDR", b"IDAT", b"IEND"}
+    with Image.open(io.BytesIO(clean)) as image:
+        image.load()
+        assert not image.text
+        assert not image.getexif()
+        assert "xmp" not in image.info
+    assert np.array_equal(pixels_of(clean), pixels_of(stamped))
+
+
+def test_strip_metadata_drops_a_png_chunk_it_has_never_heard_of():
+    stamped = stamped_png()
+    novel = stamped[:33] + png_chunk(b"prVn", b"next year's provenance") + stamped[33:]
+
+    assert b"prVn" not in png_chunk_kinds(imaging.strip_metadata(novel))
+
+
+def test_strip_metadata_keeps_a_pngs_colour_profile():
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8), (200, 100, 50)).save(buffer, format="PNG", icc_profile=profile)
+
+    clean = imaging.strip_metadata(buffer.getvalue())
+
+    with Image.open(io.BytesIO(clean)) as image:
+        assert image.info["icc_profile"] == profile
+
+
+@pytest.mark.parametrize(
+    "options",
+    [{}, {"progressive": True}, {"restart_marker_blocks": 1}],
+    ids=["baseline", "progressive", "restart-markers"],
+)
+def test_strip_metadata_leaves_a_jpeg_only_its_pixels_and_profile(options):
+    stamped = stamped_jpeg(**options)
+    assert {0xE1, 0xEB, 0xFE} <= set(jpeg_header_markers(stamped))
+
+    clean = imaging.strip_metadata(stamped)
+
+    markers = jpeg_header_markers(clean)
+    assert not {marker for marker in markers if 0xE0 <= marker <= 0xEF} - {0xE0, 0xE2}
+    assert 0xFE not in markers
+    assert clean.endswith(b"\xff\xd9")
+    assert b"SomeImageModel" not in clean
+    assert b"c2pa" not in clean
+    with Image.open(io.BytesIO(clean)) as image:
+        assert not image.getexif()
+        assert "comment" not in image.info
+        assert "xmp" not in image.info
+        assert image.info["icc_profile"]
+    assert np.array_equal(pixels_of(clean), pixels_of(stamped))
+
+
+def test_strip_metadata_drops_a_jpegs_other_app2_segments():
+    stamped = stamped_jpeg()
+    # MPF, which can carry a whole second image beside the first.
+    mpf = b"\xff\xe2" + (2 + 6).to_bytes(2, "big") + b"MPF\x00" + bytes(2)
+
+    clean = imaging.strip_metadata(stamped[:2] + mpf + stamped[2:])
+
+    assert b"MPF\x00" not in clean
+
+
+def test_strip_metadata_is_idempotent():
+    for stamped in (stamped_png(), stamped_jpeg()):
+        once = imaging.strip_metadata(stamped)
+        assert imaging.strip_metadata(once) == once
+
+
+def test_strip_metadata_refuses_a_format_it_cannot_vouch_for():
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(buffer, format="WEBP")
+
+    with pytest.raises(ValueError, match="only PNG and JPEG"):
+        imaging.strip_metadata(buffer.getvalue())
+
+
+def test_strip_metadata_refuses_a_png_with_no_end():
+    stamped = stamped_png()
+
+    with pytest.raises(ValueError, match="truncated"):
+        imaging.strip_metadata(stamped[: stamped.rindex(b"IEND") - 4])
+
+
+def test_strip_metadata_refuses_a_jpeg_cut_off_in_its_scan():
+    stamped = stamped_jpeg()
+
+    with pytest.raises(ValueError, match="truncated"):
+        imaging.strip_metadata(stamped[: stamped.index(b"\xff\xda") + 40])
+
+
+def test_strip_metadata_refuses_a_jpeg_segment_past_its_end():
+    with pytest.raises(ValueError, match="runs past its end"):
+        imaging.strip_metadata(b"\xff\xd8\xff\xe1\x01\x00short")

@@ -1,15 +1,26 @@
+import io
+
 import numpy as np
 import pytest
 from PIL import Image
 from pydantic import ValidationError
 from sqlalchemy import select
 
-from photolab import generate, matting
+from photolab import ai_images, generate, matting
 from photolab.agents import CliResult
 from photolab.generate import AiRequest, CompositeRequest, EnhanceRequest
 from photolab.library import scan_library
 from photolab.models import ORIGIN_GENERATED, ORIGIN_STOCK, Generation, Photo
-from tests.conftest import codex_events, codex_failure, jpeg_bytes, write_photo
+from tests.conftest import (
+    codex_events,
+    codex_failure,
+    jpeg_bytes,
+    jpeg_header_markers,
+    png_chunk_kinds,
+    stamped_jpeg,
+    stamped_png,
+    write_photo,
+)
 
 
 def write_gradient(settings, name: str, size=(320, 240)) -> None:
@@ -27,6 +38,11 @@ def fake_matte(monkeypatch):
         return mask
 
     monkeypatch.setattr(matting, "run_model", model)
+
+
+def pixels_of(data: bytes) -> np.ndarray:
+    with Image.open(io.BytesIO(data)) as image:
+        return np.asarray(image.convert("RGB"))
 
 
 async def scanned_ids(sessions, settings) -> list[int]:
@@ -224,6 +240,63 @@ async def test_an_ai_image_is_kept_as_it_came_and_marked_generated(sessions, set
     assert output.origin == ORIGIN_GENERATED
     assert output.path == f"outputs/generation-{generation_id}.png"
     assert fake_cli.calls[0][0] == "codex"
+
+
+async def test_an_ai_images_stamps_are_gone_from_the_kept_file(sessions, settings, fake_cli):
+    fake_cli.make_image = True
+    generation_id = await ai_row(sessions, AiRequest(prompt="a pier in fog"))
+
+    await generate.run_generation(generation_id, sessions, settings, fake_cli.clis())
+
+    async with sessions() as session:
+        row = await session.get(Generation, generation_id)
+        output = await session.get(Photo, row.output_id)
+    kept = (settings.data_dir / output.path).read_bytes()
+    assert set(png_chunk_kinds(kept)) == {b"IHDR", b"IDAT", b"IEND"}
+    assert np.array_equal(pixels_of(kept), pixels_of(stamped_png()))
+    assert output.exif == {}
+
+
+async def test_an_enhanced_photo_keeps_no_metadata(sessions, settings):
+    (settings.library_dir / "a.jpg").write_bytes(stamped_jpeg())
+    photo_id = (await scanned_ids(sessions, settings))[0]
+    async with sessions() as session:
+        row = generate.queue_generation(EnhanceRequest(photo_id=photo_id))
+        session.add(row)
+        await session.commit()
+
+    await generate.run_generation(row.id, sessions, settings)
+
+    async with sessions() as session:
+        output = await session.get(Photo, (await session.get(Generation, row.id)).output_id)
+    kept = (settings.data_dir / output.path).read_bytes()
+    assert not {marker for marker in jpeg_header_markers(kept) if 0xE0 <= marker <= 0xEF} - {
+        0xE0,
+        0xE2,
+    }
+    assert 0xFE not in jpeg_header_markers(kept)
+    with Image.open(io.BytesIO(kept)) as image:
+        assert not image.getexif()
+
+
+async def test_an_output_whose_metadata_cannot_be_removed_is_not_kept(
+    sessions, settings, fake_cli, monkeypatch
+):
+    def webp(*_: object) -> bytes:
+        buffer = io.BytesIO()
+        Image.new("RGB", (8, 8)).save(buffer, format="WEBP")
+        return buffer.getvalue()
+
+    monkeypatch.setattr(ai_images, "render", webp)
+    generation_id = await ai_row(sessions, AiRequest(prompt="x"))
+
+    await generate.run_generation(generation_id, sessions, settings, fake_cli.clis())
+
+    async with sessions() as session:
+        row = await session.get(Generation, generation_id)
+    assert row.status == "failed"
+    assert "only PNG and JPEG" in row.error
+    assert not list(settings.data_dir.rglob("generation-*"))
 
 
 async def test_an_ai_image_is_briefed_from_what_the_album_knows(sessions, settings, fake_cli):

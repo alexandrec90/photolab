@@ -31,7 +31,6 @@ from photolab.search import build_search_text
 
 # A larger background adds memory and minutes, not visible quality.
 _WORKING_EDGE = 3000
-_SOFTWARE_TAG = "photolab"
 _FAILURES = (OSError, ValueError, agents.AgentUnavailable)
 # More images add little and spend the plan faster.
 _MAX_REFERENCES = 6
@@ -91,7 +90,7 @@ def stock_file(data_dir: Path, sha256: str) -> Path:
 def render_enhance(request: EnhanceRequest, source: Path) -> bytes:
     pixels = imaging.to_array(imaging.load_rgb(source))
     output = transforms.apply_recipe(pixels, request.recipe, request.seed)
-    return imaging.encode_jpeg(imaging.from_array(output), software=_SOFTWARE_TAG)
+    return imaging.encode_jpeg(imaging.from_array(output))
 
 
 def render_composite(
@@ -117,7 +116,7 @@ def render_composite(
             seed=request.seed,
         ),
     )
-    return imaging.encode_jpeg(imaging.from_array(output), software=_SOFTWARE_TAG)
+    return imaging.encode_jpeg(imaging.from_array(output))
 
 
 def request_from_row(row: Generation) -> AnyRequest:
@@ -191,7 +190,7 @@ async def _render(
     request = request_from_row(row)
     photos = await _load_inputs(request, sessions)
     if isinstance(request, AiRequest):
-        # Kept as it came: re-encoding would lose quality, and any provenance it carries.
+        # Not re-encoded, which would lose quality; `_record_output` strips its metadata.
         return await _render_ai(request, photos, settings, clis), ".png"
     source = library.photo_file(photos[0], settings)
     if isinstance(request, EnhanceRequest):
@@ -209,8 +208,10 @@ async def _render(
 
 
 def _record_output(photo_bytes: bytes, destination: Path, settings: Settings) -> Photo:
+    """Keep an output with no metadata at all: its row, not the file, says how it was made."""
+    clean = imaging.strip_metadata(photo_bytes)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_bytes(photo_bytes)
+    destination.write_bytes(clean)
     facts = library.ingest_file(destination, settings.data_dir)
     photo = Photo(
         path=destination.relative_to(settings.data_dir).as_posix(),
