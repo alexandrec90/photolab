@@ -60,10 +60,6 @@ scripts/merge-dependabot-prs.py::merge_pr
 scripts/merge-dependabot-prs.py::open_prs
 scripts/merge-dependabot-prs.py::prs_for_branch
 scripts/merge-dependabot-prs.py::verdict
-scripts/notify-wrap.py::main
-scripts/notify.py::notify
-scripts/notify.py::powershell_path
-scripts/notify.py::toast_xml
 scripts/report-workflow-failure.py::api_workflow_states
 scripts/report-workflow-failure.py::apply
 scripts/report-workflow-failure.py::ensure_label
