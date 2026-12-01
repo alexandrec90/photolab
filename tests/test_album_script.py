@@ -70,7 +70,9 @@ def test_environment_points_the_frontend_at_this_checkouts_ports():
 
 def test_environment_serves_vite_on_the_port_the_dashboard_gateway_hands_it():
     merged = album.build_environment(
-        {"APP_HOST_PORT": "8107", "FRONTEND_HOST_PORT": "5280"}, {"FRONTEND_HOST_PORT": "5281"}, 61234
+        {"APP_HOST_PORT": "8107", "FRONTEND_HOST_PORT": "5280"},
+        {"FRONTEND_HOST_PORT": "5281"},
+        61234,
     )
 
     assert merged["VITE_PORT"] == "61234"
