@@ -24,9 +24,13 @@ reported as a pass.
 and the failing id is what the fix pass groups by, so a Docker daemon that is down would
 otherwise be signed by an exit code alone.
 
-**It runs the checkout's own `.venv` interpreter**, else the Python running this, which
-is why the script itself is stdlib only (`.claude/rules/task-scripts.md`). The junit
-report stays in `logs/e2e-junit.xml`.
+**It runs the checkout's own `.venv` interpreter through `uv run`**, which builds the
+`.venv` a checkout lacks and brings a stale one up to `uv.lock`, as `scripts/album.py`
+does. The scheduler's checkout once had no `.venv` at all, so the run fell back to the
+machine's Python and died importing Pillow before a test ran. With no `uv` on PATH it is
+the `.venv` interpreter as it stands, else the Python running this, which is why the
+script itself is stdlib only (`.claude/rules/task-scripts.md`). The junit report stays
+in `logs/e2e-junit.xml`.
 
 Usage:
     python scripts/e2e.py                                      # the whole local tier
@@ -37,6 +41,7 @@ Usage:
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -75,6 +80,19 @@ def venv_python(root: Path, fallback: str, windows: bool = os.name == "nt") -> s
     """The checkout's own `.venv` interpreter, else `fallback`. Pure but for one stat."""
     candidate = root / ".venv" / ("Scripts/python.exe" if windows else "bin/python")
     return str(candidate) if candidate.is_file() else fallback
+
+
+def python_prefix(
+    root: Path, fallback: str, uv: str | None, windows: bool = os.name == "nt"
+) -> list[str]:
+    """What runs the project's Python: `uv run` with the dev extra, which holds pytest.
+
+    `--frozen` installs what `uv.lock` says without rewriting it, so a run never leaves
+    the scheduler's checkout dirty and unable to fast-forward. Pure but for one stat.
+    """
+    if uv:
+        return [uv, "run", "--frozen", "--extra", "dev", "python"]
+    return [venv_python(root, fallback, windows)]
 
 
 def pytest_id(classname: str, name: str) -> str:
@@ -144,11 +162,11 @@ def verdict(
 
 
 def pytest_argv(
-    python: str, report: Path, named: Sequence[str] = (), marker: str = MARKER
+    python: Sequence[str], report: Path, named: Sequence[str] = (), marker: str = MARKER
 ) -> list[str]:
     """The argv to run. Pure. `-m` comes after `addopts`, so it replaces their deselection."""
     return [
-        python,
+        *python,
         "-m",
         "pytest",
         *(named or ["tests"]),
@@ -173,11 +191,12 @@ def main(
     argv: list[str] | None = None,
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     env: Mapping[str, str] = os.environ,
+    which: Callable[[str], str | None] = shutil.which,
 ) -> int:
     marker, named = split_args(sys.argv[1:] if argv is None else argv)
     REPORT.parent.mkdir(parents=True, exist_ok=True)
     REPORT.unlink(missing_ok=True)
-    python = venv_python(REPO_ROOT, sys.executable)
+    python = python_prefix(REPO_ROOT, sys.executable, which("uv"))
     # Captured and re-printed rather than inherited: a window-less child that captures
     # nothing writes to its hidden console, not to the pipe the pass reads.
     done = runner(

@@ -76,6 +76,26 @@ def test_venv_python_falls_back_without_a_venv(tmp_path: Path):
     assert e2e.venv_python(tmp_path, "fallback", windows=True) == "fallback"
 
 
+def test_python_prefix_goes_through_uv_with_the_dev_extra_and_the_lock_untouched(
+    tmp_path: Path,
+):
+    # Regression: the scheduler's checkout had no `.venv`, so the machine's Python ran the
+    # tier and died importing PIL in conftest before a single test executed.
+    prefix = e2e.python_prefix(tmp_path, "fallback", "uv")
+
+    assert prefix == ["uv", "run", "--frozen", "--extra", "dev", "python"]
+
+
+def test_python_prefix_without_uv_is_the_venv_else_the_fallback(tmp_path: Path):
+    assert e2e.python_prefix(tmp_path, "fallback", None, windows=True) == ["fallback"]
+
+    interpreter = tmp_path / ".venv" / "Scripts/python.exe"
+    interpreter.parent.mkdir(parents=True)
+    interpreter.write_text("", encoding="utf-8")
+
+    assert e2e.python_prefix(tmp_path, "fallback", None, windows=True) == [str(interpreter)]
+
+
 @pytest.mark.parametrize(
     ("classname", "name", "expected"),
     [
@@ -158,7 +178,7 @@ def test_verdict_fails_a_skip_under_the_scheduler():
 
 
 def test_pytest_argv_selects_the_tier_after_addopts(tmp_path: Path):
-    argv = e2e.pytest_argv("py", tmp_path / "r.xml")
+    argv = e2e.pytest_argv(["py"], tmp_path / "r.xml")
 
     assert argv[:4] == ["py", "-m", "pytest", "tests"]
     assert argv[argv.index("tests") + 1 : argv.index("tests") + 3] == ["-m", "local"]
@@ -166,7 +186,7 @@ def test_pytest_argv_selects_the_tier_after_addopts(tmp_path: Path):
 
 
 def test_pytest_argv_runs_named_ids_in_place_of_the_whole_tier(tmp_path: Path):
-    argv = e2e.pytest_argv("py", tmp_path / "r.xml", ["tests/test_album_e2e.py::test_x"])
+    argv = e2e.pytest_argv(["py"], tmp_path / "r.xml", ["tests/test_album_e2e.py::test_x"])
 
     assert "tests" not in argv
     assert argv[3:6] == ["tests/test_album_e2e.py::test_x", "-m", "local"]
@@ -187,7 +207,7 @@ def test_split_args_picks_the_tier_and_keeps_the_ids(argv, expected):
 
 
 def test_pytest_argv_selects_the_ci_tier_when_asked(tmp_path: Path):
-    argv = e2e.pytest_argv("py", tmp_path / "r.xml", marker=e2e.CI_MARKER)
+    argv = e2e.pytest_argv(["py"], tmp_path / "r.xml", marker=e2e.CI_MARKER)
 
     assert argv[argv.index("tests") + 1 : argv.index("tests") + 3] == ["-m", "ci_e2e"]
 
@@ -233,6 +253,24 @@ def test_main_prints_the_failures_and_exits_red(isolated: Path, capsys):
     assert calls[0]["cwd"] == isolated.parent.parent
 
 
+def test_main_runs_pytest_through_uv_when_it_is_on_path(isolated: Path):
+    calls: list[dict[str, Any]] = []
+    runner = fake_runner(isolated, 0, REPORT, calls)
+
+    e2e.main([], runner=runner, env={}, which=lambda name: f"/bin/{name}")
+
+    assert calls[0]["argv"][:8] == [
+        "/bin/uv",
+        "run",
+        "--frozen",
+        "--extra",
+        "dev",
+        "python",
+        "-m",
+        "pytest",
+    ]
+
+
 def test_main_is_red_under_the_scheduler_for_a_skip(isolated: Path):
     body = REPORT.replace("<failure", "<!--").replace("</failure>", "-->")
     body = body.replace("<error", "<!--").replace("</error>", "-->")
@@ -247,7 +285,7 @@ def test_main_with_ci_runs_the_ci_tier_under_the_same_contract(isolated: Path, c
     code = e2e.main(["--ci"], runner=fake_runner(isolated, 1, REPORT, calls), env={})
 
     argv = calls[0]["argv"]
-    assert argv[argv.index("-m", 3) + 1] == "ci_e2e"
+    assert argv[argv.index("tests") + 2] == "ci_e2e"
     assert "--ci" not in argv
     assert code == 1
     assert "FAILED tests/test_album_e2e.py::test_scans - AssertionError: no photo" in (
