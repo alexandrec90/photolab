@@ -3,7 +3,13 @@
 
 The entrypoint for devkit's "Photolab: Open Album" task, and just as good by hand:
 
-    python scripts/album.py [--no-open]
+    python scripts/album.py [--no-open] [--port N]
+
+It is also photolab's dashboard in devkit's `devkit-dashboards` gateway
+(`scripts/dashboards.py` there, registered in its `projects.toml`): the gateway holds
+`FRONTEND_HOST_PORT`, runs this with `--no-open --port <free port>` on the first request
+and kills the tree after half an hour idle. While it holds the port, a run by hand fails
+on Vite's `strictPort`; open the gateway's page instead.
 
 Not all in Docker, because the `codex` and `claude` commands and their logins are out here,
 and AI images and subscription annotation both need them. A run here also has the machine's
@@ -66,12 +72,21 @@ def read_dotenv(text: str) -> dict[str, str]:
     return found
 
 
-def build_environment(dotenv: dict[str, str], inherited: dict[str, str]) -> dict[str, str]:
-    """`.env` under the process's own environment, plus what wires the two servers together."""
+def build_environment(
+    dotenv: dict[str, str], inherited: dict[str, str], frontend_port: int | None = None
+) -> dict[str, str]:
+    """`.env` under the process's own environment, plus what wires the two servers together.
+
+    `frontend_port` is `--port`, which wins over both: devkit's dashboard gateway holds
+    `FRONTEND_HOST_PORT` itself and hands this script a free port to serve Vite on.
+    """
     merged = dotenv | inherited
     api_port = merged.get("APP_HOST_PORT", _DEFAULT_API_PORT)
     merged["API_PROXY_TARGET"] = f"http://127.0.0.1:{api_port}"
-    merged["VITE_PORT"] = merged.get("FRONTEND_HOST_PORT", _DEFAULT_FRONTEND_PORT)
+    if frontend_port is not None:
+        merged["VITE_PORT"] = str(frontend_port)
+    else:
+        merged["VITE_PORT"] = merged.get("FRONTEND_HOST_PORT", _DEFAULT_FRONTEND_PORT)
     return merged
 
 
@@ -230,6 +245,9 @@ def open_when_ready(
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run the album on this machine.")
     parser.add_argument("--no-open", action="store_true", help="do not open a browser")
+    parser.add_argument(
+        "--port", type=int, help="serve the album here (default: FRONTEND_HOST_PORT, else 5180)"
+    )
     return parser.parse_args(argv)
 
 
@@ -242,7 +260,9 @@ def main(argv: list[str] | None = None) -> int:
     if not dotenv.is_file():
         print("[album] no .env: copy .env.example and set PHOTO_LIBRARY_HOST_DIR", flush=True)
         return 1
-    env = build_environment(read_dotenv(dotenv.read_text(encoding="utf-8")), dict(os.environ))
+    env = build_environment(
+        read_dotenv(dotenv.read_text(encoding="utf-8")), dict(os.environ), args.port
+    )
     python = python_prefix(shutil.which("uv"))
     npm = shutil.which("npm") or "npm"
     has_node_modules = (ROOT / "frontend" / "node_modules" / "vite").exists()

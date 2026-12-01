@@ -68,6 +68,15 @@ def test_environment_points_the_frontend_at_this_checkouts_ports():
     assert merged["VITE_PORT"] == "5280"
 
 
+def test_environment_serves_vite_on_the_port_the_dashboard_gateway_hands_it():
+    merged = album.build_environment(
+        {"APP_HOST_PORT": "8107", "FRONTEND_HOST_PORT": "5280"}, {"FRONTEND_HOST_PORT": "5281"}, 61234
+    )
+
+    assert merged["VITE_PORT"] == "61234"
+    assert merged["API_PROXY_TARGET"] == "http://127.0.0.1:8107"
+
+
 def test_environment_has_defaults_for_a_bare_clone():
     merged = album.build_environment({}, {})
 
@@ -272,6 +281,11 @@ def test_open_when_ready_gives_up_quietly():
 def test_parse_args_can_skip_the_browser():
     assert album.parse_args(["--no-open"]).no_open
     assert not album.parse_args([]).no_open
+
+
+def test_parse_args_takes_a_port_and_defaults_to_none():
+    assert album.parse_args(["--port", "61234"]).port == 61234
+    assert album.parse_args([]).port is None
 
 
 def test_main_says_what_to_do_without_a_dotenv(tmp_path, monkeypatch, capsys):

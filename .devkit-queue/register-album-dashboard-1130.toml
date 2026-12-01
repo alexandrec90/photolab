@@ -1,0 +1,22 @@
+# Register photolab's album with devkit's dashboard gateway (`scripts/dashboards.py`),
+# now that `scripts/album.py` takes the `--port` the gateway hands it.
+when = "merged"
+on = "any"
+agent = """
+In devkit's checkout, add photolab's dashboard to `projects.toml`, beside the other
+`[settings."devkit.dashboards".*]` entries, and land it as a devkit PR:
+
+    # The album: the API natively plus Vite, Postgres in compose. Its public port is the
+    # frontend's (5173 + slot 7), not the `app` default, which is the API's own 8007.
+    # A first wake can bring up the db, migrate and `npm install`.
+    [settings."devkit.dashboards".photolab]
+    command = ["{python}", "scripts/album.py", "--port", "{port}", "--no-open"]
+    port = 5180
+    startSeconds = 600
+
+`port` must be set: without it the gateway takes photolab's `app` port from
+`ports.toml` (8007), which `album.py`'s API server binds itself. If devkit's tests check
+the registry against each project (e.g. `tests/test_dashboards.py`), update them in the
+same change. Finished means the entry is on devkit's default branch and
+`python scripts/dashboards.py` lists photolab at http://127.0.0.1:5180.
+"""
