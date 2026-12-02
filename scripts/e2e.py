@@ -182,6 +182,21 @@ def pytest_argv(
     ]
 
 
+def borrow_dotenv(root: Path) -> Path | None:
+    """Copy `.env.example` to a missing `.env`; the path made, for `main` to remove after.
+
+    The album, the tests' `DATABASE_URL` and `docker compose` all read `.env`, which is
+    gitignored, so the scheduler's checkout may have none: the run then died in setup on
+    "DATABASE_URL is not set". The `PR Gate`'s `E2E` job copies the same file before its
+    run. An existing `.env` is this machine's own and is never touched.
+    """
+    dotenv, example = root / ".env", root / ".env.example"
+    if dotenv.exists() or not example.is_file():
+        return None
+    shutil.copyfile(example, dotenv)
+    return dotenv
+
+
 def _printable(text: str) -> str:
     """ASCII, so a by-hand run on a cp1252 console cannot die printing a traceback."""
     return text.encode("ascii", "backslashreplace").decode("ascii")
@@ -197,18 +212,25 @@ def main(
     REPORT.parent.mkdir(parents=True, exist_ok=True)
     REPORT.unlink(missing_ok=True)
     python = python_prefix(REPO_ROOT, sys.executable, which("uv"))
-    # Captured and re-printed rather than inherited: a window-less child that captures
-    # nothing writes to its hidden console, not to the pipe the pass reads.
-    done = runner(
-        pytest_argv(python, REPORT, named, marker),
-        cwd=REPO_ROOT,
-        env={**env, "PYTHONUTF8": "1"},
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-        creationflags=NO_WINDOW,
-    )
+    borrowed = borrow_dotenv(REPO_ROOT)
+    if borrowed:
+        print("e2e: no .env, running with a copy of .env.example", flush=True)
+    try:
+        # Captured and re-printed rather than inherited: a window-less child that captures
+        # nothing writes to its hidden console, not to the pipe the pass reads.
+        done = runner(
+            pytest_argv(python, REPORT, named, marker),
+            cwd=REPO_ROOT,
+            env={**env, "PYTHONUTF8": "1"},
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            creationflags=NO_WINDOW,
+        )
+    finally:
+        if borrowed:
+            borrowed.unlink(missing_ok=True)
     print(_printable(done.stdout or ""), end="", flush=True)
     print(_printable(done.stderr or ""), end="", file=sys.stderr, flush=True)
     code, lines = verdict(done.returncode, cases(REPORT), bool(env.get(ENV_FLAG)), marker)

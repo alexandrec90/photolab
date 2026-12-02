@@ -279,6 +279,55 @@ def test_main_is_red_under_the_scheduler_for_a_skip(isolated: Path):
     assert e2e.main([], runner=fake_runner(isolated, 0, body, []), env={"DEVKIT_E2E": "1"}) != 0
 
 
+def test_borrow_dotenv_copies_the_example_when_there_is_no_env(tmp_path: Path):
+    (tmp_path / ".env.example").write_text("DATABASE_URL=postgresql://x\n", encoding="utf-8")
+
+    made = e2e.borrow_dotenv(tmp_path)
+
+    assert made == tmp_path / ".env"
+    assert made.read_text(encoding="utf-8") == "DATABASE_URL=postgresql://x\n"
+
+
+def test_borrow_dotenv_never_touches_an_existing_env(tmp_path: Path):
+    (tmp_path / ".env.example").write_text("A=example\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("A=mine\n", encoding="utf-8")
+
+    assert e2e.borrow_dotenv(tmp_path) is None
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == "A=mine\n"
+
+
+def test_borrow_dotenv_without_an_example_makes_nothing(tmp_path: Path):
+    assert e2e.borrow_dotenv(tmp_path) is None
+    assert not (tmp_path / ".env").exists()
+
+
+def test_main_runs_a_checkout_without_env_on_the_example_and_removes_it(isolated: Path, capsys):
+    root = isolated.parent.parent
+    (root / ".env.example").write_text("DATABASE_URL=postgresql://x\n", encoding="utf-8")
+    seen: list[bool] = []
+    inner = fake_runner(isolated, 0, REPORT, [])
+
+    def runner(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        seen.append((root / ".env").is_file())
+        return inner(argv, **kwargs)
+
+    e2e.main([], runner=runner, env={})
+
+    assert seen == [True]
+    assert not (root / ".env").exists()
+    assert "no .env, running with a copy of .env.example" in capsys.readouterr().out
+
+
+def test_main_keeps_an_existing_env(isolated: Path):
+    root = isolated.parent.parent
+    (root / ".env.example").write_text("A=example\n", encoding="utf-8")
+    (root / ".env").write_text("A=mine\n", encoding="utf-8")
+
+    e2e.main([], runner=fake_runner(isolated, 0, REPORT, []), env={})
+
+    assert (root / ".env").read_text(encoding="utf-8") == "A=mine\n"
+
+
 def test_main_with_ci_runs_the_ci_tier_under_the_same_contract(isolated: Path, capsys):
     calls: list[dict[str, Any]] = []
 
