@@ -154,9 +154,7 @@ def pixels_of(data: bytes) -> np.ndarray:
 
 def test_strip_metadata_leaves_a_png_only_its_pixels():
     stamped = stamped_png()
-    assert {b"tEXt", b"zTXt", b"iTXt", b"eXIf", b"caBX", b"tIME"} <= set(
-        png_chunk_kinds(stamped)
-    )
+    assert {b"tEXt", b"zTXt", b"iTXt", b"eXIf", b"caBX", b"tIME"} <= set(png_chunk_kinds(stamped))
 
     clean = imaging.strip_metadata(stamped)
 
