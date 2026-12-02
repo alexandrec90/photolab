@@ -215,7 +215,7 @@ jobs:
           # Explicit at every call site: the action is copied from devkit verbatim
           # rather than rendered, so its own default cannot know this project's version.
           python-version: "3.12"
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           # The major docker-compose.yml's `frontend` service runs.
           node-version: "22"
