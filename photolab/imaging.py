@@ -139,6 +139,108 @@ def exif_summary(image: Image.Image) -> dict[str, Any]:
     return summary
 
 
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+# What decoding the pixels and their colour needs. Text, EXIF, XMP, timestamps and C2PA's
+# `caBX` are none of it, and neither is any chunk this list has never heard of.
+_PNG_KEPT = frozenset(
+    {b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"sRGB", b"gAMA", b"cHRM", b"iCCP", b"sBIT"}
+)
+_JPEG_SOI = b"\xff\xd8"
+_JPEG_EOI = 0xD9
+_JPEG_SOS = 0xDA
+_JPEG_COMMENT = 0xFE
+_JPEG_RESTARTS = range(0xD0, 0xD8)
+_JPEG_APPS = range(0xE0, 0xF0)
+# The only application segments a decoder reads: JFIF's header, the colour profile, and
+# Adobe's colour-transform flag. EXIF and XMP (APP1) and C2PA's JUMBF (APP11) are dropped.
+_JPEG_KEPT_APPS = {0xE0: b"JFIF\x00", 0xE2: b"ICC_PROFILE\x00", 0xEE: b"Adobe"}
+
+
+def _strip_png(data: bytes) -> bytes:
+    kept = [_PNG_SIGNATURE]
+    position = len(_PNG_SIGNATURE)
+    while position + 12 <= len(data):
+        length = int.from_bytes(data[position : position + 4], "big")
+        kind = data[position + 4 : position + 8]
+        end = position + 12 + length
+        if end > len(data):
+            break
+        if kind in _PNG_KEPT:
+            kept.append(data[position:end])
+        if kind == b"IEND":
+            return b"".join(kept)
+        position = end
+    raise ValueError("the PNG is truncated: it has no end chunk")
+
+
+def _keeps_jpeg_segment(marker: int, payload: bytes) -> bool:
+    if marker in _JPEG_APPS:
+        signature = _JPEG_KEPT_APPS.get(marker)
+        return signature is not None and payload.startswith(signature)
+    return marker != _JPEG_COMMENT
+
+
+def _jpeg_scan_end(data: bytes, position: int) -> int:
+    """Where the entropy-coded data starting at `position` gives way to the next marker."""
+    while True:
+        found = data.find(b"\xff", position)
+        if found == -1 or found + 1 >= len(data):
+            raise ValueError("the JPEG is truncated inside its image data")
+        following = data[found + 1]
+        if following != 0x00 and following not in _JPEG_RESTARTS:
+            return found
+        position = found + 2
+
+
+def _strip_jpeg(data: bytes) -> bytes:
+    kept = [_JPEG_SOI]
+    position = len(_JPEG_SOI)
+    while position + 2 <= len(data):
+        if data[position] != 0xFF:
+            raise ValueError(f"the JPEG has no marker at byte {position}")
+        marker = data[position + 1]
+        if marker == 0xFF:  # fill byte before a marker
+            position += 1
+            continue
+        if marker == _JPEG_EOI:
+            # Anything after the end of the image is dropped with the rest.
+            kept.append(data[position : position + 2])
+            return b"".join(kept)
+        if marker in _JPEG_RESTARTS or marker == 0x01:
+            kept.append(data[position : position + 2])
+            position += 2
+            continue
+        length = int.from_bytes(data[position + 2 : position + 4], "big")
+        end = position + 2 + length
+        if length < 2 or end > len(data):
+            raise ValueError(f"the JPEG's segment at byte {position} runs past its end")
+        if _keeps_jpeg_segment(marker, data[position + 4 : end]):
+            kept.append(data[position:end])
+        position = end
+        if marker == _JPEG_SOS:
+            scan_end = _jpeg_scan_end(data, position)
+            kept.append(data[position:scan_end])
+            position = scan_end
+    raise ValueError("the JPEG is truncated: it has no end marker")
+
+
+def strip_metadata(data: bytes) -> bytes:
+    """`data` with every stamp left by whatever made it removed, and its pixels untouched.
+
+    AI generators stamp what they make: C2PA content credentials, XMP, EXIF, PNG text. This
+    works on the file's chunks and segments rather than re-encoding it, so not one pixel
+    changes, and it keeps by allowlist, so a stamp nobody has seen yet goes too. Only the
+    colour profile stays, since the colours mean nothing without it.
+
+    Raises `ValueError` for a format it cannot vouch for, rather than passing it through.
+    """
+    if data.startswith(_PNG_SIGNATURE):
+        return _strip_png(data)
+    if data.startswith(_JPEG_SOI):
+        return _strip_jpeg(data)
+    raise ValueError("only PNG and JPEG can have their metadata removed")
+
+
 def parse_taken_at(value: Any) -> datetime | None:
     """EXIF's `YYYY:MM:DD HH:MM:SS`, which carries no zone; recorded as if UTC."""
     if not isinstance(value, str):

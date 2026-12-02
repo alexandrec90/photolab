@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import uuid
+import zlib
 from collections.abc import AsyncIterator, Iterator, Sequence
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,7 +21,8 @@ import httpx
 import numpy as np
 import pytest
 from dotenv import dotenv_values
-from PIL import Image
+from PIL import Image, ImageCms
+from PIL.PngImagePlugin import PngInfo
 from sqlalchemy import create_engine, text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -96,6 +98,77 @@ def jpeg_bytes(
     buffer = io.BytesIO()
     Image.new("RGB", size, color).save(buffer, format="JPEG", quality=95)
     return buffer.getvalue()
+
+
+def png_chunk(kind: bytes, payload: bytes) -> bytes:
+    crc = zlib.crc32(kind + payload)
+    return len(payload).to_bytes(4, "big") + kind + payload + crc.to_bytes(4, "big")
+
+
+def png_chunk_kinds(data: bytes) -> list[bytes]:
+    kinds, position = [], 8
+    while position < len(data):
+        length = int.from_bytes(data[position : position + 4], "big")
+        kinds.append(data[position + 4 : position + 8])
+        position += 12 + length
+    return kinds
+
+
+def _stamp_exif() -> Image.Exif:
+    exif = Image.Exif()
+    exif[0x0131] = "SomeImageModel 2"  # Software
+    exif[0x010E] = "Created with AI"  # ImageDescription
+    return exif
+
+
+def stamped_png(size: tuple[int, int] = (32, 24)) -> bytes:
+    """A PNG carrying what generators stamp: text, XMP, EXIF, a time and a C2PA manifest."""
+    info = PngInfo()
+    info.add_text("parameters", "a pier in fog, seed 42")
+    info.add_text("Software", "SomeImageModel", zip=True)
+    info.add_itxt("XML:com.adobe.xmp", '<x:xmpmeta xmlns:x="adobe:ns:meta/">ai</x:xmpmeta>')
+    pixels = np.random.default_rng(3).integers(0, 255, (size[1], size[0], 3), dtype=np.uint8)
+    buffer = io.BytesIO()
+    Image.fromarray(pixels).save(buffer, format="PNG", pnginfo=info, exif=_stamp_exif())
+    data = buffer.getvalue()
+    after_header = 8 + 12 + 13
+    stamps = png_chunk(b"caBX", b"jumb c2pa manifest") + png_chunk(b"tIME", bytes(7))
+    return data[:after_header] + stamps + data[after_header:]
+
+
+def _jpeg_segment(marker: int, payload: bytes) -> bytes:
+    return bytes([0xFF, marker]) + (len(payload) + 2).to_bytes(2, "big") + payload
+
+
+def jpeg_header_markers(data: bytes) -> list[int]:
+    """Every marker before the first scan, which is where metadata lives."""
+    markers, position = [], 2
+    while data[position + 1] != 0xDA:
+        markers.append(data[position + 1])
+        position += 2 + int.from_bytes(data[position + 2 : position + 4], "big")
+    return markers
+
+
+def stamped_jpeg(**options: Any) -> bytes:
+    """A JPEG with EXIF, XMP, a comment, a C2PA manifest, a colour profile and a trailer.
+
+    `options` go to Pillow's encoder: `progressive`, say, or `restart_marker_blocks`.
+    """
+    pixels = np.random.default_rng(4).integers(0, 255, (24, 32, 3), dtype=np.uint8)
+    buffer = io.BytesIO()
+    Image.fromarray(pixels).save(
+        buffer,
+        format="JPEG",
+        quality=90,
+        **options,
+        exif=_stamp_exif(),
+        comment=b"made by SomeImageModel",
+        icc_profile=ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes(),
+    )
+    data = buffer.getvalue()
+    xmp = _jpeg_segment(0xE1, b"http://ns.adobe.com/xap/1.0/\x00<x:xmpmeta>ai</x:xmpmeta>")
+    c2pa = _jpeg_segment(0xEB, b"JP\x00\x01jumb c2pa manifest")
+    return data[:2] + xmp + c2pa + data[2:] + b"trailing provenance"
 
 
 def write_photo(
@@ -200,9 +273,8 @@ class FakeCli:
         if self.make_image:
             folder = self.home / "generated_images" / THREAD
             folder.mkdir(parents=True, exist_ok=True)
-            buffer = io.BytesIO()
-            Image.new("RGB", (32, 24), (10, 120, 200)).save(buffer, format="PNG")
-            (folder / "exec-1.png").write_bytes(buffer.getvalue())
+            # Stamped as a real generator's output is.
+            (folder / "exec-1.png").write_bytes(stamped_png())
         return self.result
 
     def clis(self) -> Clis:
