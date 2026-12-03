@@ -148,3 +148,6 @@ src = "frontend/src/"
 skin = "frontend/src"
 test_cmd = ["run", "test:run"]
 typecheck_cmd = ["run", "typecheck"]
+
+[delivery]
+flow = "direct"
