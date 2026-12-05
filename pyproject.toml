@@ -60,6 +60,8 @@ addopts = "-p devkit_temproot -m \"not local and not ci_e2e\""
 markers = [
   "local: needs this workstation (the album run natively on Windows, with Docker Desktop, node and this checkout's .env); run by scripts/e2e.py and deselected everywhere else",
   "ci_e2e: end to end, but a hosted runner can run it (Docker, node, a .env from .env.example); run by scripts/e2e.py --ci in the PR Gate's E2E job and deselected everywhere else",
+  "dashboard_e2e: the album served over real HTTP, its page data before and after a job (.claude/rules/dashboards.md); runs in the default suite",
+  "dashboard_perf: every page-load request within [dashboard] budget_ms while a job runs (.claude/rules/dashboards.md); runs in the default suite",
 ]
 pythonpath = [".", "scripts/pytest-plugins"]
 asyncio_mode = "auto"
