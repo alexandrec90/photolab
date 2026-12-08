@@ -161,3 +161,8 @@ enabled = true
 # listed here; each one is listed or exempted: .claude/rules/dashboards.md.
 [scripts]
 enabled = true
+
+# album.py is the dashboard itself: the gateway already starts it on the dashboard's port,
+# and a button run would be a second server on that port, refused by Vite's strictPort.
+[scripts.exempt]
+"scripts/album.py" = "it is the dashboard the gateway serves; it runs until stopped and a second copy collides on strictPort"
