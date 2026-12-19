@@ -1,0 +1,11 @@
+# A `db` whose health check never passes, so `docker compose up --wait db` never returns:
+# the wedged engine `start_postgres` bounds, on demand. `scripts/e2e.py
+# --measure-postgres-bound` runs the album e2e test against it (checks/e2e-postgres-start-bounded.toml).
+services:
+  db:
+    image: postgres:18
+    entrypoint: ["sleep", "3600"]
+    healthcheck:
+      test: ["CMD", "false"]
+      interval: 10s
+      retries: 1000
