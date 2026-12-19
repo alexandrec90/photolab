@@ -430,7 +430,11 @@ def test_bound_env_points_compose_at_the_never_healthy_db_in_its_own_project():
 
 @pytest.mark.parametrize(
     ("output", "named"),
-    [("Failed: docker compose up did not finish within 30s -- is it?", 1), ("1 passed", 0), ("", 0)],
+    [
+        ("Failed: docker compose up did not finish within 30s -- is it?", 1),
+        ("1 passed", 0),
+        ("", 0),
+    ],
 )
 def test_measure_lines_print_the_hold_and_whether_it_was_named(output, named):
     assert e2e.measure_lines(41.6, output) == ["hold_seconds = 42", f"named = {named}"]

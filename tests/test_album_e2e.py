@@ -113,9 +113,7 @@ def kill_tree(pid: int) -> None:
             pass
 
 
-def run_bounded(
-    argv: list[str], *, cwd: Path, timeout: float
-) -> subprocess.CompletedProcess[str]:
+def run_bounded(argv: list[str], *, cwd: Path, timeout: float) -> subprocess.CompletedProcess[str]:
     """Run `argv` for at most `timeout` seconds, its output in a file, never a pipe.
 
     `subprocess.run(timeout=...)` kills only the process it started, then reads its pipes

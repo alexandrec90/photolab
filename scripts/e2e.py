@@ -279,8 +279,8 @@ def measure_lines(seconds: float, output: str) -> list[str]:
 
 def _kill_tree(pid: int) -> None:
     if os.name == "nt":
-        subprocess.run(  # noqa: S603 - a pid this script started
-            ["taskkill", "/T", "/F", "/PID", str(pid)],  # noqa: S607 - a Windows built-in
+        subprocess.run(
+            ["taskkill", "/T", "/F", "/PID", str(pid)],
             capture_output=True,
             check=False,
             creationflags=NO_WINDOW,
@@ -305,7 +305,7 @@ def measure_postgres_bound(
     run_env = bound_env(env)
     with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as out:
         started = time.monotonic()
-        process = subprocess.Popen(  # noqa: S603 - this checkout's own pytest
+        process = subprocess.Popen(
             argv,
             cwd=REPO_ROOT,
             env=run_env,
@@ -325,7 +325,7 @@ def measure_postgres_bound(
         output = out.read()
     docker = which("docker")
     if docker:
-        subprocess.run(  # noqa: S603 - the docker shutil.which found
+        subprocess.run(
             [docker, "compose", "down", "--timeout", "1"],
             cwd=REPO_ROOT,
             env=run_env,

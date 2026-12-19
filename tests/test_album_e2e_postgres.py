@@ -70,7 +70,11 @@ def test_the_default_run_is_the_bounded_one():
 
 def test_run_bounded_returns_the_exit_code_and_all_the_output(tmp_path):
     done = run_bounded(
-        [sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr); sys.exit(3)"],
+        [
+            sys.executable,
+            "-c",
+            "import sys; print('out'); print('err', file=sys.stderr); sys.exit(3)",
+        ],
         cwd=tmp_path,
         timeout=60,
     )
