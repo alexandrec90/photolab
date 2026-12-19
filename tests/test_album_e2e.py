@@ -19,6 +19,7 @@ touch the one whose annotations cost money to produce.
 
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -42,6 +43,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # A first open on this machine may sync the venv and install the frontend.
 READY_SECONDS = 300
+# A first start pulls the Postgres image; a wedged Docker engine never answers at all.
+POSTGRES_SECONDS = 300
 SCAN_SECONDS = 60
 STOP_SECONDS = 60
 POLL_SECONDS = 0.5
@@ -93,21 +96,46 @@ def wait_for(check: Callable[[], bool], seconds: float, what: str, log: Path) ->
     pytest.fail(f"{what} within {seconds:.0f}s; the album printed:\n{tail(log)}")
 
 
+def start_postgres(
+    run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    which: Callable[[str], str | None] = shutil.which,
+    seconds: float = POSTGRES_SECONDS,
+) -> str:
+    """Start the album's Postgres as album.py does; why it did not start, or "" when it did.
+
+    Every way it fails is named, never raised: the nightly run once met a machine whose
+    Docker Desktop was mid-reinstall, and the red it sent said only `FileNotFoundError`.
+    The wait is bounded because a wedged engine answers nothing, and a `--wait` on it
+    held the tier, and this machine, for as long as nobody stopped it.
+    """
+    docker = which("docker")
+    if docker is None:
+        return "docker is not on PATH -- is Docker Desktop installed?"
+    try:
+        started = run(
+            [docker, "compose", "up", "--detach", "--wait", "db"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=seconds,
+        )
+    except subprocess.TimeoutExpired:
+        return f"docker compose up did not finish within {seconds:.0f}s -- is Docker's engine answering?"
+    except OSError as error:
+        return f"docker could not run: {error}"
+    if started.returncode:
+        detail = (started.stderr or started.stdout or "")[-2000:]
+        return f"the album's Postgres did not start -- is Docker Desktop running?\n{detail}"
+    return ""
+
+
 @pytest.fixture
 def album_database() -> Iterator[str]:
     """A database of the run's own on the album's Postgres, which this starts as album.py does."""
-    started = subprocess.run(
-        ["docker", "compose", "up", "--detach", "--wait", "db"],  # noqa: S607 - docker on PATH is the point
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if started.returncode:
-        pytest.fail(
-            "the album's Postgres did not start -- is Docker Desktop running?\n"
-            + (started.stderr or started.stdout)[-2000:]
-        )
+    problem = start_postgres()
+    if problem:
+        pytest.fail(problem)
     url = make_url(database_url())
     name = f"photolab_e2e_{uuid.uuid4().hex[:12]}"
     admin = create_engine(url, isolation_level="AUTOCOMMIT")

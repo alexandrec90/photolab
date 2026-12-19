@@ -1,0 +1,70 @@
+"""`start_postgres`, the e2e fixture's start of the album's Postgres, without Docker.
+
+Its own module because `tests/test_album_e2e.py` is deselected from every run but the
+e2e tiers, and these need nothing from the machine: every way it fails must name itself.
+"""
+
+import subprocess
+
+import pytest
+
+from tests.test_album_e2e import start_postgres
+
+DOCKER = "/bin/docker"
+
+
+def found(_name: str) -> str:
+    return DOCKER
+
+
+def finished(code: int, stdout: str = "", stderr: str = ""):
+    calls: list[tuple[list[str], dict]] = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return subprocess.CompletedProcess(argv, code, stdout, stderr)
+
+    return run, calls
+
+
+def test_a_started_postgres_is_no_problem_and_runs_the_docker_that_was_found():
+    run, calls = finished(0)
+    assert start_postgres(run=run, which=found, seconds=7) == ""
+    [(argv, kwargs)] = calls
+    assert argv == [DOCKER, "compose", "up", "--detach", "--wait", "db"]
+    assert kwargs["timeout"] == 7
+
+
+def test_no_docker_on_path_is_named_and_nothing_runs():
+    run, calls = finished(0)
+    problem = start_postgres(run=run, which=lambda _name: None)
+    assert "docker is not on PATH" in problem
+    assert calls == []
+
+
+def test_a_failed_start_carries_what_docker_said():
+    run, _ = finished(1, stderr="Cannot connect to the Docker daemon")
+    problem = start_postgres(run=run, which=found)
+    assert problem.startswith("the album's Postgres did not start")
+    assert "Cannot connect to the Docker daemon" in problem
+
+
+def test_a_failed_start_with_no_output_still_names_itself():
+    run, _ = finished(1)
+    assert start_postgres(run=run, which=found).startswith("the album's Postgres did not start")
+
+
+def test_an_engine_that_never_answers_is_a_timeout_not_a_hang():
+    def run(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    problem = start_postgres(run=run, which=found, seconds=5)
+    assert "did not finish within 5s" in problem
+
+
+@pytest.mark.parametrize("error", [FileNotFoundError(2, "gone"), PermissionError(13, "denied")])
+def test_a_docker_that_cannot_be_started_is_named_not_raised(error):
+    def run(argv, **kwargs):
+        raise error
+
+    assert start_postgres(run=run, which=found).startswith("docker could not run")
