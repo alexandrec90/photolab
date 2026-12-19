@@ -113,11 +113,18 @@ def setup_commands(python: list[str], npm: str, has_node_modules: bool) -> list[
 def server_commands(
     python: list[str], node: str, env: dict[str, str]
 ) -> list[tuple[list[str], Path]]:
-    """Each server and where it runs. Vite goes straight to node, with no npm above it."""
+    """Each server and where it runs. Vite goes straight to node, with no npm above it.
+
+    `--bypass-lock`, because `stop_tree` ends Vite by force, so Vite's exit handler never
+    deletes its lock under `node_modules/.vite/lock`. Once Windows reuses that pid for a
+    process whose start time Vite cannot read, the orphan reads as live and every later
+    album refused to start. The album is on its own port, and `strictPort` already refuses
+    a collision, so the lock guarded nothing here.
+    """
     port = env.get("APP_HOST_PORT", _DEFAULT_API_PORT)
     return [
         ([*python, "-m", "photolab", "serve", "--port", port], ROOT),
-        ([node, "node_modules/vite/bin/vite.js"], ROOT / "frontend"),
+        ([node, "node_modules/vite/bin/vite.js", "--bypass-lock"], ROOT / "frontend"),
     ]
 
 
