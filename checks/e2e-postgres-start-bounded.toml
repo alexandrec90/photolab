@@ -1,0 +1,29 @@
+request = """
+#94 promised: "the album_database fixture's start of Postgres ... returns a named reason
+instead of raising: ... or 'did not finish within 300s' after POSTGRES_SECONDS. That last
+one matters: against the wedged engine, the old fixture's `docker compose up --wait` hung
+for 20+ minutes with no bound, and the nightly tier would have held the PC for as long as
+nobody stopped it."
+"""
+symptom = """
+QA on alex-pc, 2026-12-19: the album e2e test against a Postgres that never turns healthy
+(`docker compose up --wait` never returns) printed "did not finish within 300s" only after
+505.73s inside pytest, 539s in all, and only because QA killed the docker-compose.exe left
+behind. On Windows `docker` starts `docker-compose.exe` as a child; the timeout killed
+`docker.exe` alone, the child kept the captured pipes open, and reading them after the
+kill blocked for as long as the child lived: the unbounded hold the PR said it removed.
+"""
+asked = "2026-12-19"
+# Seen on this PC's Docker Desktop; the hold comes from how Windows hands pipes to children.
+on = "alex-pc"
+# Runs the real album e2e test through scripts/e2e.py, as the nightly tier does, against
+# this PC's Docker with a `db` service that never turns healthy, the bound lowered to 30s.
+run = ["{python} {checkout}/scripts/e2e.py --measure-postgres-bound"]
+
+# Seconds the e2e run held the machine. 30s bound, plus uv, pytest and the album's imports.
+[measure.hold_seconds]
+max = 150
+
+# 1 when the run said why: "did not finish within 30s".
+[measure.named]
+min = 1

@@ -417,3 +417,61 @@ def test_the_pr_gate_runs_the_ci_tier_on_the_default_branch_only():
     assert "uv run python scripts/e2e.py --ci" in job
     assert "github.event_name != 'pull_request'" in job
     assert "needs: devkit-drift" in job
+
+
+def test_bound_env_points_compose_at_the_never_healthy_db_in_its_own_project():
+    env = e2e.bound_env({"PATH": "/bin", "COMPOSE_PROJECT_NAME": "photolab"})
+    assert env["PATH"] == "/bin"
+    assert env["COMPOSE_FILE"] == str(e2e.NEVER_HEALTHY)
+    assert e2e.NEVER_HEALTHY.is_file()
+    assert env["COMPOSE_PROJECT_NAME"] == e2e.BOUND_PROJECT != "photolab"
+    assert env["E2E_POSTGRES_SECONDS"] == str(e2e.BOUND_SECONDS)
+
+
+@pytest.mark.parametrize(
+    ("output", "named"),
+    [("Failed: docker compose up did not finish within 30s -- is it?", 1), ("1 passed", 0), ("", 0)],
+)
+def test_measure_lines_print_the_hold_and_whether_it_was_named(output, named):
+    assert e2e.measure_lines(41.6, output) == ["hold_seconds = 42", f"named = {named}"]
+
+
+def test_main_with_the_measure_flag_measures_instead_of_running_the_tier(isolated, monkeypatch):
+    seen: list[Any] = []
+    monkeypatch.setattr(e2e, "measure_postgres_bound", lambda env, which: seen.append(env) or 0)
+
+    def runner(*_args, **_kwargs):
+        raise AssertionError("the tier ran")
+
+    assert e2e.main([e2e.MEASURE_FLAG], runner=runner, env={"A": "1"}) == 0
+    assert seen == [{"A": "1"}]
+
+
+def test_measure_postgres_bound_prints_the_hold_of_what_it_ran(isolated, monkeypatch, capsys):
+    said = "docker compose up did not finish within 30s"
+    monkeypatch.setattr(
+        e2e, "pytest_argv", lambda *_a, **_k: [sys.executable, "-c", f"print({said!r})"]
+    )
+
+    assert e2e.measure_postgres_bound({}, which=lambda _name: None) == 0
+
+    out = capsys.readouterr().out
+    assert said in out
+    assert "named = 1" in out
+    seconds = int(out.split("hold_seconds = ")[1].split()[0])
+    assert 0 <= seconds < 30
+
+
+def test_measure_postgres_bound_ends_a_run_that_outlasts_its_own_limit(
+    isolated, monkeypatch, capsys
+):
+    monkeypatch.setattr(e2e, "MEASURE_LIMIT", 2)
+    monkeypatch.setattr(
+        e2e, "pytest_argv", lambda *_a, **_k: [sys.executable, "-c", "import time; time.sleep(60)"]
+    )
+
+    e2e.measure_postgres_bound({}, which=lambda _name: None)
+
+    out = capsys.readouterr().out
+    assert "named = 0" in out
+    assert 2 <= int(out.split("hold_seconds = ")[1].split()[0]) < 30

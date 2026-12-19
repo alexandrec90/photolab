@@ -5,10 +5,12 @@ e2e tiers, and these need nothing from the machine: every way it fails must name
 """
 
 import subprocess
+import sys
+import time
 
 import pytest
 
-from tests.test_album_e2e import start_postgres
+from tests.test_album_e2e import run_bounded, start_postgres
 
 DOCKER = "/bin/docker"
 
@@ -60,6 +62,49 @@ def test_an_engine_that_never_answers_is_a_timeout_not_a_hang():
 
     problem = start_postgres(run=run, which=found, seconds=5)
     assert "did not finish within 5s" in problem
+
+
+def test_the_default_run_is_the_bounded_one():
+    assert start_postgres.__defaults__[0] is run_bounded
+
+
+def test_run_bounded_returns_the_exit_code_and_all_the_output(tmp_path):
+    done = run_bounded(
+        [sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr); sys.exit(3)"],
+        cwd=tmp_path,
+        timeout=60,
+    )
+    assert done.returncode == 3
+    assert "out" in done.stdout
+    assert "err" in done.stdout
+
+
+# A parent that starts a child and waits, as `docker` starts `docker-compose.exe`: the child
+# inherits the output and beats into a file for as long as it lives.
+PARENT = (
+    "import subprocess, sys, time; "
+    "subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]]); "
+    "time.sleep(120)"
+)
+CHILD = (
+    "import sys, time\n"
+    "while True:\n"
+    "    open(sys.argv[1], 'a').write('.'); print('beat', flush=True); time.sleep(0.1)\n"
+)
+
+
+def test_a_child_holding_the_output_neither_outlasts_the_bound_nor_survives_it(tmp_path):
+    beats = tmp_path / "beats"
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        run_bounded([sys.executable, "-c", PARENT, CHILD, str(beats)], cwd=tmp_path, timeout=3)
+    # `subprocess.run` here waited out the child: 505s on a 300s bound in QA.
+    assert time.monotonic() - started < 30
+    time.sleep(1)
+    count = beats.stat().st_size
+    assert count > 0
+    time.sleep(1)
+    assert beats.stat().st_size == count, "the child outlived the bound"
 
 
 @pytest.mark.parametrize("error", [FileNotFoundError(2, "gone"), PermissionError(13, "denied")])

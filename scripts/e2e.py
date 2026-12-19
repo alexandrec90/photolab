@@ -36,6 +36,7 @@ Usage:
     python scripts/e2e.py                                      # the whole local tier
     python scripts/e2e.py tests/test_album_e2e.py::test_x      # those alone, still in the tier
     python scripts/e2e.py --ci                                 # the tier CI runs
+    python scripts/e2e.py --measure-postgres-bound             # checks/e2e-postgres-start-bounded.toml
 """
 
 from __future__ import annotations
@@ -44,6 +45,8 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -208,9 +211,12 @@ def main(
     env: Mapping[str, str] = os.environ,
     which: Callable[[str], str | None] = shutil.which,
 ) -> int:
-    marker, named = split_args(sys.argv[1:] if argv is None else argv)
+    args = sys.argv[1:] if argv is None else argv
     REPORT.parent.mkdir(parents=True, exist_ok=True)
     REPORT.unlink(missing_ok=True)
+    if MEASURE_FLAG in args:
+        return measure_postgres_bound(env, which)
+    marker, named = split_args(args)
     python = python_prefix(REPO_ROOT, sys.executable, which("uv"))
     borrowed = borrow_dotenv(REPO_ROOT)
     if borrowed:
@@ -239,6 +245,101 @@ def main(
     if REPORT.is_file():
         print(f"e2e: report in {REPORT.relative_to(REPO_ROOT).as_posix()}", flush=True)
     return code
+
+
+# `--measure-postgres-bound`, for checks/e2e-postgres-start-bounded.toml: the album e2e test
+# against a `db` that never turns healthy, the hold it puts on the machine measured.
+MEASURE_FLAG = "--measure-postgres-bound"
+BOUND_TEST = (
+    "tests/test_album_e2e.py::test_the_album_opens_scans_serves_and_stops_with_its_terminal"
+)
+NEVER_HEALTHY = REPO_ROOT / "tests" / "compose" / "never-healthy-db.yml"
+BOUND_PROJECT = "photolab-bound-check"
+BOUND_SECONDS = 30
+# The measurement's own bound, so a hold that never ends is measured, not joined.
+MEASURE_LIMIT = 900
+
+
+def bound_env(env: Mapping[str, str]) -> dict[str, str]:
+    """`env` pointing `docker compose` at the never-healthy `db`, in its own project. Pure."""
+    return {
+        **env,
+        "COMPOSE_FILE": str(NEVER_HEALTHY),
+        "COMPOSE_PROJECT_NAME": BOUND_PROJECT,
+        "E2E_POSTGRES_SECONDS": str(BOUND_SECONDS),
+        "PYTHONUTF8": "1",
+    }
+
+
+def measure_lines(seconds: float, output: str) -> list[str]:
+    """The check's `name = value` lines for a run that took `seconds` and printed `output`. Pure."""
+    named = f"did not finish within {BOUND_SECONDS}s" in output
+    return [f"hold_seconds = {seconds:.0f}", f"named = {int(named)}"]
+
+
+def _kill_tree(pid: int) -> None:
+    if os.name == "nt":
+        subprocess.run(  # noqa: S603 - a pid this script started
+            ["taskkill", "/T", "/F", "/PID", str(pid)],  # noqa: S607 - a Windows built-in
+            capture_output=True,
+            check=False,
+            creationflags=NO_WINDOW,
+        )
+    else:
+        try:
+            os.killpg(pid, 9)
+        except ProcessLookupError:
+            pass
+
+
+def measure_postgres_bound(
+    env: Mapping[str, str], which: Callable[[str], str | None] = shutil.which
+) -> int:
+    """Run the album e2e test against a `db` that never turns healthy; print its hold.
+
+    Output goes to a file, never a pipe, and the whole tree is killed at `MEASURE_LIMIT`:
+    what is measured is a hold that might not end, and a pipe a surviving child holds
+    would make this script hold too.
+    """
+    argv = pytest_argv(python_prefix(REPO_ROOT, sys.executable, which("uv")), REPORT, [BOUND_TEST])
+    run_env = bound_env(env)
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as out:
+        started = time.monotonic()
+        process = subprocess.Popen(  # noqa: S603 - this checkout's own pytest
+            argv,
+            cwd=REPO_ROOT,
+            env=run_env,
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=subprocess.STDOUT,
+            creationflags=NO_WINDOW,
+            start_new_session=os.name != "nt",
+        )
+        try:
+            process.wait(timeout=MEASURE_LIMIT)
+        except subprocess.TimeoutExpired:
+            _kill_tree(process.pid)
+            process.wait()
+        seconds = time.monotonic() - started
+        out.seek(0)
+        output = out.read()
+    docker = which("docker")
+    if docker:
+        subprocess.run(  # noqa: S603 - the docker shutil.which found
+            [docker, "compose", "down", "--timeout", "1"],
+            cwd=REPO_ROOT,
+            env=run_env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=120,
+            creationflags=NO_WINDOW,
+        )
+    print(_printable(output[-4000:]), flush=True)
+    for line in measure_lines(seconds, output):
+        print(line, flush=True)
+    return 0
 
 
 def unreported(report: Path, done: subprocess.CompletedProcess[str]) -> list[str]:

@@ -24,6 +24,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -44,7 +45,8 @@ ROOT = Path(__file__).resolve().parent.parent
 # A first open on this machine may sync the venv and install the frontend.
 READY_SECONDS = 300
 # A first start pulls the Postgres image; a wedged Docker engine never answers at all.
-POSTGRES_SECONDS = 300
+# `scripts/e2e.py --measure-postgres-bound` lowers it, so its check need not wait 300s.
+POSTGRES_SECONDS = float(os.environ.get("E2E_POSTGRES_SECONDS", "300"))
 SCAN_SECONDS = 60
 STOP_SECONDS = 60
 POLL_SECONDS = 0.5
@@ -96,8 +98,52 @@ def wait_for(check: Callable[[], bool], seconds: float, what: str, log: Path) ->
     pytest.fail(f"{what} within {seconds:.0f}s; the album printed:\n{tail(log)}")
 
 
+def kill_tree(pid: int) -> None:
+    """End `pid` and every process it started; it is gone or never was, either way."""
+    if sys.platform == "win32":
+        subprocess.run(  # noqa: S603 - a pid this test started
+            ["taskkill", "/T", "/F", "/PID", str(pid)],  # noqa: S607 - a Windows built-in
+            capture_output=True,
+            check=False,
+        )
+    else:
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def run_bounded(
+    argv: list[str], *, cwd: Path, timeout: float
+) -> subprocess.CompletedProcess[str]:
+    """Run `argv` for at most `timeout` seconds, its output in a file, never a pipe.
+
+    `subprocess.run(timeout=...)` kills only the process it started, then reads its pipes
+    to the end. On Windows `docker` starts `docker-compose.exe` as a child, which inherits
+    the pipes and outlives the kill, so that read waited as long as the child: 505s on a
+    300s bound in QA. A file has no end to wait for, and the whole tree is killed.
+    """
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as out:
+        process = subprocess.Popen(  # noqa: S603 - the docker shutil.which found
+            argv,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=subprocess.STDOUT,
+            start_new_session=sys.platform != "win32",
+        )
+        try:
+            code = process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            kill_tree(process.pid)
+            process.wait()
+            raise
+        out.seek(0)
+        return subprocess.CompletedProcess(argv, code, out.read(), "")
+
+
 def start_postgres(
-    run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    run: Callable[..., subprocess.CompletedProcess[str]] = run_bounded,
     which: Callable[[str], str | None] = shutil.which,
     seconds: float = POSTGRES_SECONDS,
 ) -> str:
@@ -113,12 +159,7 @@ def start_postgres(
         return "docker is not on PATH -- is Docker Desktop installed?"
     try:
         started = run(
-            [docker, "compose", "up", "--detach", "--wait", "db"],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=seconds,
+            [docker, "compose", "up", "--detach", "--wait", "db"], cwd=ROOT, timeout=seconds
         )
     except subprocess.TimeoutExpired:
         return f"docker compose up did not finish within {seconds:.0f}s -- is Docker's engine answering?"
