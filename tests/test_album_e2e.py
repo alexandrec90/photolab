@@ -17,6 +17,7 @@ for the run and dropped after it, so a run can neither collide with an open albu
 touch the one whose annotations cost money to produce.
 """
 
+import json
 import os
 import signal
 import socket
@@ -136,8 +137,35 @@ def force_stop(pid: int) -> None:
             pass
 
 
+@pytest.fixture
+def vite_lock() -> Iterator[Path]:
+    """A Vite dev lock on the frontend that Vite cannot prove stale, removed after the run.
+
+    `album.py` force-stops Vite, so Vite's exit handler never deletes its lock. Once Windows
+    gives that pid to a process whose start time Vite cannot read, the lock reads as live
+    and the next album refused to start. The test's own pid, with no start time, is that
+    case on every platform.
+    """
+    frontend = ROOT / "frontend"
+    lock = frontend / "node_modules" / ".vite" / "lock" / f"e2e-{uuid.uuid4().hex}.json"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    record = {
+        "command": "dev",
+        "root": frontend.as_posix(),
+        "configFile": (frontend / "vite.config.ts").as_posix(),
+        "mode": "development",
+        "pid": os.getpid(),
+        "urls": {"local": ["http://localhost:1/"], "network": []},
+    }
+    lock.write_text(json.dumps(record), encoding="utf-8")
+    try:
+        yield lock
+    finally:
+        lock.unlink(missing_ok=True)
+
+
 def test_the_album_opens_scans_serves_and_stops_with_its_terminal(
-    album_database: str, tmp_path: Path
+    album_database: str, vite_lock: Path, tmp_path: Path
 ):
     library = tmp_path / "library"
     library.mkdir()

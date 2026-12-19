@@ -131,6 +131,12 @@ def test_vite_runs_directly_so_that_stopping_it_really_stops_it():
     assert cwd.name == "frontend"
 
 
+def test_vite_neither_writes_nor_obeys_a_lock_its_forced_stop_would_orphan():
+    _, (frontend, _) = album.server_commands(["python"], "node", {})
+
+    assert "--bypass-lock" in frontend
+
+
 def test_run_servers_stops_the_other_when_one_exits(tmp_path):
     quick = [sys.executable, "-c", "raise SystemExit(4)"]
 
