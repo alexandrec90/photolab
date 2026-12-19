@@ -367,6 +367,27 @@ def test_main_is_red_when_pytest_wrote_no_report_even_with_a_stale_one(isolated:
     assert "no local test executed" in capsys.readouterr().out
 
 
+def test_main_says_when_the_run_never_reached_pytests_report(isolated: Path, capsys):
+    # 598a3a8b: a first run in a fresh tree named a report that did not exist.
+    def silent(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(["uv", "run", "pytest"], 2, stdout="", stderr="")
+
+    code = e2e.main([], runner=silent, env={})
+
+    out = capsys.readouterr().out
+    assert code != 0
+    assert "e2e: no report was written: `uv run pytest` exited 2, and printed nothing" in out
+    assert "report in" not in out
+
+
+def test_unreported_is_quiet_once_the_report_exists(tmp_path: Path):
+    report = tmp_path / "r.xml"
+    loud = subprocess.CompletedProcess(["uv"], 1, stdout="", stderr="error: stale lock\n")
+    assert e2e.unreported(report, loud) == ["e2e: no report was written: `uv` exited 1"]
+    report.write_text("<testsuites/>", encoding="utf-8")
+    assert e2e.unreported(report, loud) == []
+
+
 def test_the_default_run_deselects_the_tier_and_registers_its_marker():
     config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     options = config["tool"]["pytest"]["ini_options"]
