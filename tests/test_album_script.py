@@ -1,11 +1,13 @@
 import ast
 import http.server
 import importlib.util
+import shutil
 import socket
 import subprocess
 import sys
 import threading
 import time
+import venv
 from pathlib import Path
 
 import pytest
@@ -101,6 +103,151 @@ def test_python_prefix_finds_the_venv_without_uv(tmp_path):
 
 def test_python_prefix_falls_back_to_what_is_running(tmp_path):
     assert album.python_prefix(None, tmp_path) == [sys.executable]
+
+
+def _checkout(root: Path, pin: str = "3.14", built: str = "3.12") -> Path:
+    """A checkout pinned to `pin` whose `.venv` was built on `built`; "" leaves one out."""
+    if pin:
+        (root / ".devkit.toml").write_text(f'[python]\nversion = "{pin}"\n', encoding="utf-8")
+    if built:
+        (root / ".venv").mkdir()
+        (root / ".venv" / "pyvenv.cfg").write_text(f"version_info = {built}\n", encoding="utf-8")
+    return root
+
+
+class _Uv:
+    """Stands in for `subprocess.run`: builds the `.venv` uv would, or fails half way."""
+
+    def __init__(self, root: Path, code: int = 0):
+        self.root, self.code, self.commands = root, code, []
+
+    def __call__(self, command, **_):
+        self.commands.append(command)
+        (self.root / ".venv").mkdir()
+        (self.root / ".venv" / "pyvenv.cfg").write_text("version_info = 3.14.2\n", encoding="utf-8")
+        return subprocess.CompletedProcess(command, self.code)
+
+
+PINNED = ["uv", "run", "--python", "3.14", "python"]
+
+
+def test_a_venv_the_pin_has_moved_past_is_rebuilt_on_the_pin(tmp_path):
+    """The dashboard's PC served the album on 3.12 after the project had moved to 3.14."""
+    uv = _Uv(_checkout(tmp_path))
+
+    assert album.ready_python("uv", tmp_path, {}, uv) == PINNED
+    assert uv.commands == [["uv", "run", "--python", "3.14", "--all-extras", "python", "-V"]]
+    assert album.venv_version(tmp_path) == "3.14.2"
+    assert not (tmp_path / album.REPLACED_VENV).exists()
+
+
+def test_a_venv_that_cannot_be_rebuilt_is_put_back(tmp_path, capsys):
+    uv = _Uv(_checkout(tmp_path), code=2)
+
+    assert album.ready_python("uv", tmp_path, {}, uv) == ["uv", "run", "python"]
+    assert album.venv_version(tmp_path) == "3.12"
+    assert "could not build" in capsys.readouterr().out
+
+
+def test_a_venv_in_use_is_left_alone(tmp_path, monkeypatch, capsys):
+    uv = _Uv(_checkout(tmp_path))
+    monkeypatch.setattr(album, "venv_in_use", lambda _: True)
+
+    assert album.ready_python("uv", tmp_path, {}, uv) == ["uv", "run", "python"]
+    assert uv.commands == []
+    assert album.venv_version(tmp_path) == "3.12"
+    assert "in use" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("built", ["3.14", "3.14.2", ""])
+def test_a_venv_on_the_pin_or_not_built_yet_is_not_moved(tmp_path, built):
+    uv = _Uv(_checkout(tmp_path, built=built))
+
+    assert album.ready_python("uv", tmp_path, {}, uv) == PINNED
+    assert uv.commands == []
+
+
+def test_without_uv_or_a_pin_the_python_is_the_one_there(tmp_path):
+    uv = _Uv(_checkout(tmp_path, pin=""))
+
+    assert album.ready_python("uv", tmp_path, {}, uv) == ["uv", "run", "python"]
+    _checkout(tmp_path, built="")
+    assert album.ready_python(None, tmp_path, {}, uv) == [sys.executable]
+    assert uv.commands == []
+
+
+@pytest.mark.parametrize(
+    ("version", "agrees"), [("3.14", True), ("3.14.2", True), ("3.12.14", False), ("3.1", False)]
+)
+def test_a_version_agrees_as_far_as_the_pin_says(version, agrees):
+    assert album.on_pin(version, "3.14") is agrees
+
+
+def test_a_running_interpreter_marks_its_venv_in_use_on_windows(tmp_path):
+    """Elsewhere a running program's files can be moved, so nothing there is in use."""
+    windows = sys.platform == "win32"
+    venv.create(tmp_path / "v")
+    assert not album.venv_in_use(tmp_path / "v")
+    python = tmp_path / "v" / ("Scripts/python.exe" if windows else "bin/python")
+    sleeper = subprocess.Popen(  # noqa: S603 - the interpreter this test just made
+        [python, *SLEEPS[1:]], start_new_session=True
+    )
+    try:
+        assert album.venv_in_use(tmp_path / "v") is windows
+    finally:
+        album.stop_tree(sleeper)
+
+
+@pytest.mark.parametrize(
+    ("built", "servers", "expected"),
+    [
+        ("3.12", 1, ["on_pin = 0", "serving_off_pin = 1"]),
+        ("3.12", 0, ["on_pin = 0", "serving_off_pin = 0"]),
+        ("3.14.2", 1, ["on_pin = 1", "serving_off_pin = 0"]),
+    ],
+)
+def test_measuring_says_whether_the_album_is_on_its_pin(tmp_path, built, servers, expected):
+    root = _checkout(tmp_path, built=built)
+
+    assert album.measure_python(root, lambda _: servers) == expected
+
+
+def test_measuring_reads_the_checkout_a_worktree_hangs_off(tmp_path):
+    main, tree = tmp_path / "main", tmp_path / "tree"
+    main.mkdir()
+    identity = ["-c", "user.name=t", "-c", "user.email=t@t"]
+    for arguments in (
+        ["init", "-q"],
+        [*identity, "commit", "-q", "--allow-empty", "-m", "x"],
+        ["worktree", "add", "-q", "--detach", str(tree)],
+    ):
+        command = [shutil.which("git") or "git", *arguments]
+        subprocess.run(command, cwd=main, check=True)  # noqa: S603 - this test's own commands
+
+    assert album.main_checkout(tree) == main.resolve()
+    assert album.main_checkout(main) == main.resolve()
+
+
+def test_album_servers_counts_those_of_this_checkouts_venv(tmp_path, monkeypatch):
+    asked = {}
+
+    def run(command, env, **_):
+        asked.update(query=command[-1], venv=env["ALBUM_VENV"])
+        return subprocess.CompletedProcess(command, 0, stdout="2\r\n")
+
+    monkeypatch.setattr(album.subprocess, "run", run)
+
+    assert album.album_servers(tmp_path) == 2
+    assert asked["venv"].startswith(str(tmp_path / ".venv"))
+    assert "photolab serve" in asked["query"]
+
+
+def test_pinned_python_is_the_manifests_or_nothing(tmp_path):
+    assert album.pinned_python(tmp_path) == ""
+    _checkout(tmp_path, built="")
+    assert album.pinned_python(tmp_path) == "3.14"
+    (tmp_path / ".devkit.toml").write_text("[python\n", encoding="utf-8")
+    assert album.pinned_python(tmp_path) == ""
 
 
 def test_setup_starts_only_the_database_in_docker():

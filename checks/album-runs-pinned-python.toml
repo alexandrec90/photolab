@@ -1,0 +1,26 @@
+request = """
+#114 promised: "Move to Python 3.14 and Node 26 ... python 3.12 -> 3.14". The album the
+owner opens runs on the Python the project is pinned to.
+"""
+symptom = """
+QA, 2026-12-24: the album at http://127.0.0.1:5180 is forwarded to DESKTOP-B9FC8VP. Its
+checkout there was at the merged commit, with `[python] version = "3.14"`, and the
+`photolab serve` the gateway had just started ran on cpython-3.12: the checkout's `.venv`
+dated from 2026-11-01, and `uv run` keeps any `.venv` that `requires-python` allows.
+"""
+asked = "2026-12-24"
+# The PC the dashboard gateway runs the album on, whichever PC the owner opens it from.
+on = "DESKTOP-B9FC8VP"
+# Reads the checkout the album runs from, not the tree this check is run in. It starts
+# nothing: opening the album on every measurement would keep it from ever going to sleep.
+run = ["{python} {checkout}/scripts/album.py --measure-python"]
+# The album has to be opened once after the fix before its Python can have moved.
+case = "on_pin"
+
+# 1 when the `.venv` the album runs from answers with the pinned version.
+[measure.on_pin]
+min = 1
+
+# Album servers running now on any other version.
+[measure.serving_off_pin]
+max = 0
