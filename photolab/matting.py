@@ -7,7 +7,7 @@ it while placement and colour are tried.
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 from PIL import Image
@@ -20,7 +20,7 @@ def matte_path(data_dir: Path, sha256: str, model: str) -> Path:
 @lru_cache(maxsize=1)
 def _session(model: str) -> Any:
     # Imported here because it loads onnxruntime, which every other command can do without.
-    from rembg import new_session  # type: ignore[import-untyped] # ships no stubs
+    from rembg import new_session
 
     return new_session(model)
 
@@ -28,7 +28,8 @@ def _session(model: str) -> Any:
 def run_model(image: Image.Image, model: str) -> Image.Image:
     from rembg import remove
 
-    return remove(image, session=_session(model), only_mask=True)
+    # rembg types the result as any kind it accepts, but returns the kind it was given.
+    return cast(Image.Image, remove(image, session=_session(model), only_mask=True))
 
 
 def subject_matte(image: Image.Image, cache_file: Path, model: str) -> np.ndarray:
