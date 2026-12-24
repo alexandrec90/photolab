@@ -17,7 +17,8 @@ cp .env.example .env              # set PHOTO_LIBRARY_HOST_DIR to your photos
 Then run **Photolab: Open Album** from VS Code's task picker. It starts Postgres in Docker
 and the rest on this machine, and opens <http://localhost:5180>; press **Scan library** and
 audit from there. Close the task's terminal to stop it. Outside VS Code,
-`python scripts/album.py` is the same thing, and Ctrl+C stops it.
+`python scripts/album.py` is the same thing, and Ctrl+C stops it. With no `.env` it runs on
+`.env.example`, which opens the album with no photos in it.
 
 Nothing here writes to your photo folder: everything derived lives in
 `PHOTOLAB_DATA_HOST_DIR`. It binds to loopback only, because the API has no login.

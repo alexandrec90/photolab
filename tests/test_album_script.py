@@ -296,7 +296,35 @@ def test_parse_args_takes_a_port_and_defaults_to_none():
     assert album.parse_args([]).port is None
 
 
-def test_main_says_what_to_do_without_a_dotenv(tmp_path, monkeypatch, capsys):
+def test_main_runs_on_the_example_without_a_dotenv(tmp_path, monkeypatch, capsys):
+    """The dashboard host's checkout had no `.env`, and the album answered 503 over it."""
+    (tmp_path / ".env.example").write_text("PHOTO_LIBRARY_HOST_DIR=./photos\n", encoding="utf-8")
+    monkeypatch.setattr(album, "ROOT", tmp_path)
+    given = []
+
+    def run(command, env, **_):
+        given.append(env["PHOTO_LIBRARY_HOST_DIR"])
+        return subprocess.CompletedProcess(command, 7)
+
+    monkeypatch.setattr(album.subprocess, "run", run)
+    monkeypatch.delenv("PHOTO_LIBRARY_HOST_DIR", raising=False)
+
+    assert album.main(["--no-open"]) == 7, "it got as far as the setup steps"
+    assert given == ["./photos"]
+    said = capsys.readouterr().out
+    assert "no .env" in said
+    assert "PHOTO_LIBRARY_HOST_DIR" in said
+    assert not (tmp_path / ".env").exists(), "the person's own file is theirs to write"
+
+
+def test_a_dotenv_wins_over_the_example(tmp_path):
+    (tmp_path / ".env.example").write_text("A=example\n", encoding="utf-8")
+    assert album.settings_file(tmp_path) == tmp_path / ".env.example"
+    (tmp_path / ".env").write_text("A=mine\n", encoding="utf-8")
+    assert album.settings_file(tmp_path) == tmp_path / ".env"
+
+
+def test_main_says_what_to_do_with_neither_file(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(album, "ROOT", tmp_path)
 
     assert album.main([]) == 1
