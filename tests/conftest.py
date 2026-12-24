@@ -9,10 +9,9 @@ import asyncio
 import io
 import json
 import os
-import sys
 import uuid
 import zlib
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -34,9 +33,18 @@ from photolab.db import SessionFactory, make_engine, make_session_factory
 from photolab.jobs import JobBoard
 from photolab.models import Base
 
-if sys.platform == "win32":
-    # psycopg's async mode cannot run on the proactor loop.
-    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
+def pytest_asyncio_loop_factories() -> dict[str, Callable[[], asyncio.AbstractEventLoop]]:
+    """Every async test on a selector loop, as `photolab.db.run_async` runs the app.
+
+    psycopg's async mode cannot run on Windows' default proactor loop. Python 3.14
+    deprecates the event loop policies that used to say so, and 3.16 removes them.
+
+    pytest-asyncio asks this for `async def` tests alone, so a test taking `engine`, or a
+    fixture built on it, is one even with nothing to await: a plain `def` gets the default
+    loop, and errors at teardown on Windows.
+    """
+    return {"selector": asyncio.SelectorEventLoop}
 
 
 def database_url() -> str:
