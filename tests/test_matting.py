@@ -53,7 +53,9 @@ def test_run_model_asks_rembg_for_a_mask(monkeypatch):
     )
     matting._session.cache_clear()
 
-    matting.run_model(Image.new("L", (2, 2)), "some-model")
+    image = Image.new("L", (2, 2))
+    result = matting.run_model(image, "some-model")
     matting._session.cache_clear()
 
+    assert result is image
     assert seen == {"session": "session:some-model", "only_mask": True}
