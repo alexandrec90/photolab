@@ -31,12 +31,14 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import signal
 import subprocess
 import sys
 import threading
 import time
+import tomllib
 import urllib.error
 import urllib.request
 import webbrowser
@@ -48,6 +50,10 @@ ROOT = Path(__file__).resolve().parent.parent
 
 _DEFAULT_API_PORT = "8007"
 _DEFAULT_FRONTEND_PORT = "5180"
+
+# Where a `.venv` waits while its replacement is built. devkit's `venv_pin.py`, which does the
+# same before the nightly tier, uses this folder too.
+REPLACED_VENV = Path("logs") / "replaced-venv"
 
 # A first run downloads Python packages and may install the frontend.
 _READY_TIMEOUT_SECONDS = 180
@@ -108,6 +114,119 @@ def python_prefix(uv: str | None, root: Path = ROOT) -> list[str]:
     folder = "Scripts/python.exe" if sys.platform == "win32" else "bin/python"
     candidate = root / ".venv" / folder
     return [str(candidate)] if candidate.is_file() else [sys.executable]
+
+
+def pinned_python(root: Path) -> str:
+    """`[python] version` in `.devkit.toml`, or "" where nothing pins one."""
+    try:
+        manifest = tomllib.loads((root / ".devkit.toml").read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return ""
+    return str(manifest.get("python", {}).get("version", ""))
+
+
+def venv_version(root: Path) -> str:
+    """The Python the checkout's `.venv` was built on, or "" without one that says."""
+    try:
+        text = (root / ".venv" / "pyvenv.cfg").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    found = re.search(r"^version(?:_info)?\s*=\s*(\d+(?:\.\d+)*)", text, re.MULTILINE)
+    return found[1] if found else ""
+
+
+def on_pin(version: str, pin: str) -> bool:
+    """Whether `version` is the pinned one, as far as the pin says: 3.14.2 is on 3.14."""
+    return f"{version}.".startswith(f"{pin}.")
+
+
+def venv_in_use(venv: Path) -> bool:
+    """Whether a program runs from `venv`: Windows refuses to open one for writing."""
+    for python in venv.glob("Scripts/python*.exe"):
+        try:
+            with python.open("r+b"):
+                pass
+        except OSError:
+            return True
+    return False
+
+
+def ready_python(
+    uv: str | None, root: Path, env: dict[str, str], run: Callable[..., Any] = subprocess.run
+) -> list[str]:
+    """`python_prefix` on the project's pinned Python, its `.venv` rebuilt if the pin moved.
+
+    `uv run` alone keeps any `.venv` that `requires-python` allows, and that is a floor: the
+    dashboard's PC went on serving the album on 3.12 after the project moved to 3.14.
+
+    The old `.venv` is set aside whole rather than left to uv, which deletes it in place and
+    on Windows stops half way at a file in use. It goes back if the new one cannot be built
+    (no network, say): an album on the old Python beats no album.
+    """
+    prefix, pin = python_prefix(uv, root), pinned_python(root)
+    if not uv or not pin:
+        return prefix
+    pinned = [uv, "run", "--python", pin, "python"]
+    built = venv_version(root)
+    if not built or on_pin(built, pin):
+        return pinned
+    venv, aside = root / ".venv", root / REPLACED_VENV
+    try:
+        if venv_in_use(venv):
+            raise PermissionError
+        aside.parent.mkdir(exist_ok=True)
+        if aside.exists():
+            shutil.rmtree(aside)
+        venv.rename(aside)
+    except OSError:
+        print(f"[album] .venv is in use, so still on Python {built}, not {pin}", flush=True)
+        return prefix
+    print(f"[album] rebuilding .venv on Python {pin}, from {built}", flush=True)
+    # Every extra, as README's `uv sync --all-extras` built the one this replaces.
+    command = [uv, "run", "--python", pin, "--all-extras", "python", "-V"]
+    if run(command, cwd=root, env=env, check=False).returncode:
+        shutil.rmtree(venv, ignore_errors=True)
+        aside.rename(venv)
+        print(f"[album] could not build it, so still on Python {built}", flush=True)
+        return prefix
+    shutil.rmtree(aside, ignore_errors=True)
+    return pinned
+
+
+def main_checkout(root: Path) -> Path:
+    """The checkout `root` hangs off, itself unless it is a worktree: the album's own."""
+    found = subprocess.run(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return Path(found.stdout.strip()).resolve().parent
+
+
+def album_servers(root: Path) -> int:
+    """How many album servers run from `root`'s own `.venv` now (Windows)."""
+    query = (
+        "@(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and "
+        "$_.ExecutablePath.StartsWith($env:ALBUM_VENV, 'OrdinalIgnoreCase') -and "
+        "$_.CommandLine -match '-m photolab serve' }).Count"
+    )
+    found = subprocess.run(
+        ["powershell", "-NoProfile", "-Command", query],
+        env=os.environ | {"ALBUM_VENV": f"{root / '.venv'}{os.sep}"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return int(found.stdout)
+
+
+def measure_python(root: Path, servers: Callable[[Path], int] = album_servers) -> list[str]:
+    """What `checks/album-runs-pinned-python.toml` measures. A server cannot outlive its
+    `.venv` (`venv_in_use`), so the version that one was built on is the server's too."""
+    right = on_pin(venv_version(root), pinned_python(root))
+    return [f"on_pin = {int(right)}", f"serving_off_pin = {0 if right else servers(root)}"]
 
 
 def setup_commands(python: list[str], npm: str, has_node_modules: bool) -> list[list[str]]:
@@ -266,11 +385,19 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--port", type=int, help="serve the album here (default: FRONTEND_HOST_PORT, else 5180)"
     )
+    parser.add_argument(
+        "--measure-python",
+        action="store_true",
+        help="start nothing; print whether the album is on its pinned Python",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
+    if args.measure_python:
+        print("\n".join(measure_python(main_checkout(ROOT))))
+        return 0
     # Read first: a first run's setup is slow, and the launcher may be gone by its end.
     stop = threading.Event()
     watch_launcher(os.getppid(), stop)
@@ -287,7 +414,7 @@ def main(argv: list[str] | None = None) -> int:
     env = build_environment(
         read_dotenv(settings.read_text(encoding="utf-8")), dict(os.environ), args.port
     )
-    python = python_prefix(shutil.which("uv"))
+    python = ready_python(shutil.which("uv"), ROOT, env)
     npm = shutil.which("npm") or "npm"
     has_node_modules = (ROOT / "frontend" / "node_modules" / "vite").exists()
     for command in setup_commands(python, npm, has_node_modules):
