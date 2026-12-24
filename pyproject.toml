@@ -35,7 +35,8 @@ dev = [
   # so the version is pinned with everything else, and so `session-start.sh` can wire the
   # git hook right after `uv sync` without a separate bootstrap step.
   "pre-commit>=4.6",
-  "pytest-asyncio>=0.24",
+  # 1.4: `tests/conftest.py`'s `pytest_asyncio_loop_factories` hook arrived there.
+  "pytest-asyncio>=1.4",
   "python-dotenv>=1.2.4",
 ]
 

@@ -29,7 +29,7 @@ ROUTES = {
 }
 
 
-def test_every_route_is_registered_at_its_path(context):
+async def test_every_route_is_registered_at_its_path(context):
     registered = {
         (method, route.path): route.endpoint
         for router in (photos.router, actions.router)
@@ -51,7 +51,7 @@ def request_for(context) -> SimpleNamespace:
     return SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(context=context)))
 
 
-def test_get_context_reads_the_app_state(context):
+async def test_get_context_reads_the_app_state(context):
     assert deps.get_context(request_for(context)) is context
 
 
@@ -72,7 +72,7 @@ async def test_require_photo_raises_a_404(context):
     assert caught.value.status_code == 404
 
 
-def test_the_context_holds_what_the_routes_need(context, settings):
+async def test_the_context_holds_what_the_routes_need(context, settings):
     write_photo(settings)
 
     assert isinstance(context, deps.AppContext)

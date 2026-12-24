@@ -7,7 +7,7 @@ realistic new photos from real ones. `README.md` covers what it does and why.
 
 | Layer | Choice |
 | --- | --- |
-| Language | Python 3.12 |
+| Language | Python 3.14 |
 | Database | PostgreSQL |
 | ORM / Migrations | SQLAlchemy 2 (async) + Alembic |
 | Cache / queue | Redis |

@@ -26,6 +26,8 @@ MANIFESTS = {
     "npm": "package.json",
     "github-actions": ".github/workflows",
     "docker": "Dockerfile",
+    "docker-compose": "docker-compose.yml",
+    "pre-commit": ".pre-commit-config.yaml",
 }
 
 _HEAD = re.compile(r"\s*-\s*package-ecosystem:\s*['\"]?([\w-]+)")
@@ -87,6 +89,15 @@ def test_every_entry_points_at_a_manifest_that_exists():
     assert missing_manifests(REPO_ROOT, _entries()) == [], (
         f"{DEPENDABOT} has an entry Dependabot cannot fetch, so its scheduled job fails "
         "every run. Create the manifest or delete the entry."
+    )
+
+
+@pytest.mark.parametrize("ecosystem", sorted(set(MANIFESTS) - {"npm"}))
+def test_every_root_manifest_has_an_update_entry(ecosystem):
+    assert (REPO_ROOT / MANIFESTS[ecosystem]).exists()
+    assert (ecosystem, "/") in _entries(), (
+        f"{MANIFESTS[ecosystem]} exists but {DEPENDABOT} has no {ecosystem} entry for it, "
+        "so what it pins never gets an update."
     )
 
 

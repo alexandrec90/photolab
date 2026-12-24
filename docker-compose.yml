@@ -87,7 +87,7 @@ services:
 
   frontend:
     profiles: ["full"]
-    image: node:22-alpine
+    image: node:26-alpine
     working_dir: /app
     # The bare `node_modules` volume starts empty, and a `dev` with nothing installed dies.
     command: sh -c "npm install --no-audit --no-fund && npm run dev -- --host 0.0.0.0"
