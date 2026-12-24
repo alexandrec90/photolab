@@ -329,8 +329,8 @@ def composite(
     subject: np.ndarray,
     alpha: np.ndarray,
     background: np.ndarray,
-    placement: Placement = Placement(),  # noqa: B008 - frozen dataclass, so a safe shared default
-    options: CompositeOptions = CompositeOptions(),  # noqa: B008 - frozen dataclass, as above
+    placement: Placement = Placement(),
+    options: CompositeOptions = CompositeOptions(),
 ) -> np.ndarray:
     """Place `subject` (uint8 RGB with a float matte) into `background` (uint8 RGB)."""
     rng = np.random.default_rng(options.seed)
