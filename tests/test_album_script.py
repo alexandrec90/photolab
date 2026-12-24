@@ -119,7 +119,8 @@ class _Uv:
     """Stands in for `subprocess.run`: builds the `.venv` uv would, or fails half way."""
 
     def __init__(self, root: Path, code: int = 0):
-        self.root, self.code, self.commands = root, code, []
+        self.root, self.code = root, code
+        self.commands: list[list[str]] = []
 
     def __call__(self, command, **_):
         self.commands.append(command)
