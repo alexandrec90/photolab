@@ -2,7 +2,8 @@
 
 ## Setup
 
-- [ ] Fill in `.env` from `.env.example` (it is gitignored; nothing works without it)
+- [ ] Fill in `.env` from `.env.example` (it is gitignored; without it the album opens
+      with no photos, and the tests and the full Docker stack do not run)
 - [ ] Confirm `python scripts/sync-devkit.py --list` shows a stamped `DEVKIT_VERSION`
 - [ ] Set `DEVKIT_DIR` in CI so the drift check actually gates — a
       `--check` that prints "nothing to do (skipping)" is checking nothing

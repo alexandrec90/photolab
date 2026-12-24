@@ -72,6 +72,17 @@ def read_dotenv(text: str) -> dict[str, str]:
     return found
 
 
+def settings_file(root: Path) -> Path:
+    """`.env`, else the committed `.env.example`, whose defaults run an album with no photos.
+
+    Read in place, never copied: every server gets its values through the environment, and
+    a copy would look like choices someone made. Without this the dashboard on a PC nobody
+    had set up answered 503, where it can say what is missing instead.
+    """
+    dotenv = root / ".env"
+    return dotenv if dotenv.is_file() else root / ".env.example"
+
+
 def build_environment(
     dotenv: dict[str, str], inherited: dict[str, str], frontend_port: int | None = None
 ) -> dict[str, str]:
@@ -263,12 +274,18 @@ def main(argv: list[str] | None = None) -> int:
     # Read first: a first run's setup is slow, and the launcher may be gone by its end.
     stop = threading.Event()
     watch_launcher(os.getppid(), stop)
-    dotenv = ROOT / ".env"
-    if not dotenv.is_file():
-        print("[album] no .env: copy .env.example and set PHOTO_LIBRARY_HOST_DIR", flush=True)
+    settings = settings_file(ROOT)
+    if not settings.is_file():
+        print("[album] no .env, and no .env.example to run on instead", flush=True)
         return 1
+    if settings.name != ".env":
+        print(
+            "[album] no .env, running on .env.example: "
+            "copy it and set PHOTO_LIBRARY_HOST_DIR to see your photos",
+            flush=True,
+        )
     env = build_environment(
-        read_dotenv(dotenv.read_text(encoding="utf-8")), dict(os.environ), args.port
+        read_dotenv(settings.read_text(encoding="utf-8")), dict(os.environ), args.port
     )
     python = python_prefix(shutil.which("uv"))
     npm = shutil.which("npm") or "npm"
