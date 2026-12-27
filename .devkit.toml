@@ -161,6 +161,11 @@ enabled = true
 [scripts]
 enabled = true
 
+[[scripts.run]]
+name = "redis-major"
+description = "Carry this PC's Redis 7 data to Redis 8, with a backup and a way back; does nothing where there is none"
+command = ["{python}", "scripts/redis_major.py"]
+
 # album.py is the dashboard itself: the gateway already starts it on the dashboard's port,
 # and a button run would be a second server on that port, refused by Vite's strictPort.
 [scripts.exempt]

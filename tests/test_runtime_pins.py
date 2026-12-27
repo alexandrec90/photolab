@@ -43,6 +43,16 @@ def test_node_is_one_version_everywhere():
     assert _workflow_pins("node") == pinned
 
 
+def test_redis_is_one_major_everywhere():
+    pinned = image_pins(_read("docker-compose.yml"), "redis")
+    assert len(pinned) == 1
+    in_ci = (
+        image_pins(path.read_text(encoding="utf-8"), "mirror.gcr.io/library/redis")
+        for path in WORKFLOWS
+    )
+    assert set().union(*in_ci) == pinned
+
+
 def test_a_pin_left_behind_is_seen():
     text = 'with:\n  python-version: "3.12"\nwith:\n  python-version: 3.14\n'
     assert workflow_pins(text, "python") == {"3.12", "3.14"}
