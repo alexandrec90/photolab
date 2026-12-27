@@ -1,0 +1,33 @@
+# docker-compose.yml moved from redis:7-alpine to redis:8-alpine. This PC was offline then,
+# so nobody knows whether it holds a Redis 7 volume; the new version refuses one until
+# scripts/redis_major.py has carried it over.
+when = "merged"
+on = "alex-pc"
+agent = """
+Carry photolab's Redis data on this PC from redis:7-alpine to redis:8-alpine. Work on this
+PC only. Never delete or overwrite a volume or a backup, and never run compose down with -v.
+
+1. In the static photolab checkout, on a main that holds scripts/redis_major.py, run
+   `docker ps -a --filter label=com.docker.compose.project=photolab` and note which of
+   redis, app and frontend exist and which are running.
+2. If there is no redis container, there is nothing to carry: say so in the intent and stop.
+3. Stop the app container if it runs; it is the only thing that is handed REDIS_URL.
+4. Run `python scripts/redis_major.py` and read logs/redis-major.json. It backs the data up
+   under ~/backups/photolab-redis, compares Redis 7 and 8 on a copy, moves the service to a
+   new volume, and puts Redis 7 back if anything differs. On status "failed", fix the cause
+   and run it again: Redis 7 is serving meanwhile, unless "running" says otherwise.
+5. Run `docker compose up --detach --wait redis`, whatever the status was: the script does
+   not start a service it found nothing to carry for. Then start app again if you stopped
+   it. Confirm `redis-cli INFO server` in the container reports redis_version 8, that a
+   scratch key with a 60 second expiry can be set and read, and that app is healthy if it
+   runs. A redis that was stopped before is stopped again.
+6. Only if the status was "carried over" and "held" shows any key, ship two files, on this
+   PC's hostname: checks/redis-major.toml as .claude/rules/local-e2e.md describes (the
+   running major at least 8, the key count no smaller than "held", app healthy where it
+   runs), and a .devkit-queue agent task with `when = "after:<a month from now>"` that
+   removes the old volume and the backup, both named in it from logs/redis-major.json, only
+   if that check is passing then. With no key held there is nothing to measure: ship neither.
+
+Finished looks like Redis 8 answering on this PC with the keys Redis 7 held, or no redis
+container at all, and the intent saying which.
+"""

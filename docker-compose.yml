@@ -33,8 +33,24 @@ services:
     mem_limit: 512m
 
   redis:
-    image: redis:7-alpine
+    image: redis:8-alpine
     restart: unless-stopped
+    # Refuses a dump an older major wrote until `scripts/redis_major.py` has carried it over
+    # with a backup: once 8 has saved over it, 7 cannot read it again.
+    command:
+      - sh
+      - -c
+      - |
+        if [ -f dump.rdb ] && head -c 64 dump.rdb | tr -cd ' -~' | grep -q 'redis-ver[0-7]\.'; then
+          echo "This volume holds an older Redis's data. Run: python scripts/redis_major.py" >&2
+          exit 1
+        fi
+        exec docker-entrypoint.sh redis-server
+    volumes:
+      # Redis 8's image declares no volume, where 7's did. Unnamed, so that compose hands a
+      # recreated container the volume the last one had: without this line, or with a name,
+      # the guard above sees an empty folder and Redis comes up without its data.
+      - /data
     ports:
       - "${REDIS_HOST_PORT:-6386}:6379"
     healthcheck:

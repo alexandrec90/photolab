@@ -115,7 +115,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
       redis:
-        image: mirror.gcr.io/library/redis:7
+        image: mirror.gcr.io/library/redis:8
         ports:
           - 6379:6379
         options: >-
@@ -235,13 +235,16 @@ jobs:
         # Placeholders only: no test in this tier reaches a network or spends a plan
         # (CLAUDE.md, "Testing"), and the test points the album at its own library.
         run: cp .env.example .env
-      - name: Pull the album's Postgres from the mirror
+      - name: Pull the stack's images from the mirror
         # docker-compose.yml names `postgres:18`, which compose would pull from Docker
         # Hub, whose anonymous quota a shared runner IP spends (tests/test_workflow_images.py
-        # in devkit). Tagged as compose names it, so `up` finds it and pulls nothing.
+        # in devkit). Tagged as compose names it, so `up` finds it and pulls nothing. The
+        # two Redis majors are for tests/test_redis_major_e2e.py.
         run: |
-          docker pull mirror.gcr.io/library/postgres:18
-          docker tag mirror.gcr.io/library/postgres:18 postgres:18
+          for image in postgres:18 redis:7-alpine redis:8-alpine; do
+            docker pull "mirror.gcr.io/library/$image"
+            docker tag "mirror.gcr.io/library/$image" "$image"
+          done
       - name: End-to-end tier
         run: uv run python scripts/e2e.py --ci
       - name: Upload e2e artifact
